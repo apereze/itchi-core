@@ -194,7 +194,10 @@ def curve_for_duration(curves: Any, duration_h: int) -> dict[str, np.ndarray]:
     either level_rate on the coordinate level or per-pixel node_level and
     node_rate).
     """
-    if isinstance(curves, Mapping):
+    # xarray.Dataset is also a Mapping: test for it first
+    if not (hasattr(curves, "data_vars") and hasattr(curves, "sel")):
+        if not isinstance(curves, Mapping):
+            raise TypeError("curves must be a mapping {duration_h: {...}} or an xarray.Dataset.")
         c = curves[duration_h]
         return {k: np.asarray(v, dtype=float) for k, v in c.items()}
     ds = curves.sel(duration=duration_h)
