@@ -5,7 +5,7 @@ Estado: borrador para la rama `dev/v1.0`. Base: `decisiones_F1_periodos_retorno_
 se deciden con datos (prueba ordinal, prueba de ξ) antes de etiquetar `1.0.0rc1`.
 
 Revisión del 1 dic 2026 contra el código (marcada con **[rev. 1 dic]**): H_P continua (rampa en dos dimensiones,
-saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, ξ por región de influencia (500 km) con L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
+saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, ξ por región de influencia (300 km) con L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
 para el bootstrap. Implementación: `itchi.rainfall`, `itchi.return_periods` (sección v1.0),
 `scripts/periodos_retorno.py` (variables nuevas) y `scripts/curvas_lluvia.py`.
 
@@ -138,13 +138,29 @@ lluvia de T 13 años parecería de T 25 y saturaría H_P; una de T 25 parecería
 central queda cerca del límite superior del intervalo (bootstrap de ξ sesgado hacia abajo); no cambia la conclusión.
 
 **Decisión (1 dic 2026): ξ por región de influencia dentro de v1.0** (Burn, 1990), en lugar de dejarlo fuera del
-alcance. En cada celda, el estimador regional anterior con las celdas fuente a ≤ 500 km (tierra de México con
+alcance. En cada celda, el estimador regional anterior con las celdas fuente a ≤ R km (tierra de México con
 `gpd_full_threshold = 1`; mínimo 100 celdas). Con radio infinito se recupera el ξ nacional (prueba unitaria).
-Fuera de la caja de México (13.5–33.5° N, 119–85° W) se usa el ξ nacional. El radio de 500 km se eligió antes de
-ver resultados de ITCHI; `curvas_lluvia.py` imprime la sensibilidad a 300 km y el ξ local de las dos penínsulas.
-Nota: 500 km es la escala usual de atribución de lluvia a ciclones; aquí funciona como escala de agrupamiento.
-Con ese radio la península de Baja California se mezcla con Sonora y Sinaloa, así que su ξ local queda por debajo
-del 0.33 de la prueba.
+Fuera de la caja de México (13.5–33.5° N, 119–85° W) se usa el ξ nacional.
+
+**Radio: 300 km.** Se corrió primero con 500 km (escala usual de atribución de lluvia a ciclones) y 300 km como
+sensibilidad. Criterio: el ξ local debe reproducir el ξ regional de las dos regiones donde la prueba encontró
+diferencias. Con 500 km las ventanas de Baja California incluyen Sonora y Sinaloa y su ξ baja ≈ 0.1; con 300 km
+sale el valor regional. La decisión se tomó con estos diagnósticos de ξ, antes de ver resultados de ITCHI.
+
+| | Prueba regional | Local 500 km | Local 300 km |
+|---|---|---|---|
+| Baja California, 6 h | 0.325 | 0.23 | 0.335 |
+| Baja California, 24 h | 0.432 | 0.339 | 0.426 |
+| Baja California, 72 h | 0.401 | 0.277 | 0.392 |
+| Yucatán, 6 h | 0.089 | 0.069 | 0.085 |
+| Yucatán, 24 h | 0.232 | 0.198 | 0.225 |
+| Yucatán, 72 h | 0.265 | 0.209 | 0.258 |
+
+Medianas en las celdas de cada península. Fuera de ellas, |ξ 300 km − ξ 500 km| tiene mediana 0.014 (6 h), 0.025
+(24 h) y 0.028 (72 h), y P90 de 0.05–0.07. El ξ local típico de México (mediana a 500 km: 0.043, 0.135 y 0.078) queda
+por debajo del nacional: el interior tiene colas casi exponenciales. Con 500 km, en Baja California una lluvia de
+T 19–21 años ya saturaría H_P (con el ξ nacional, T 13); con 300 km se evita ese sesgo. El ajuste en u no cambia
+(P95 0.095–0.102).
 
 Incertidumbre: el bootstrap de los nodos (sección 8) usa el ξ local fijo; la incertidumbre de ξ no se propaga.
 
@@ -247,7 +263,9 @@ fuerza bruta.
 
 ## 11. Validación (fijada antes de correr)
 
-- 7 casos recalculados con v1.0 contra v0.3.0: distribución de ITCHI municipal y mapas de diferencia.
+- 7 casos recalculados con v1.0 contra v0.3.0 (`scripts/casos_v10.py`; experimento `configs/experiments/v10_rp.yaml`,
+  `precipitation.method: return_period`): distribución de ITCHI municipal y mapas de diferencia. Solo cambia H_P;
+  viento, radios y pesos son los de `configs/default.yaml`.
 - Prueba ordinal con declaratorias (opciones a/b): asociación ordinal entre ITCHI (o H_P) municipal máximo
   y declaratoria (ninguna / emergencia / desastre). La métrica concreta se fija en el plan del viernes 4, antes de
   ver resultados.
@@ -260,7 +278,8 @@ fuerza bruta.
 conda activate itchi
 cd scripts
 python periodos_retorno.py                  :: ~30 min + conteo en niveles y picos por temporada
-python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: ξ local (500 km) y nacional, σ, diagnósticos, sección 5 y 8
+python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: ξ local (300 km; sensibilidad 500) y nacional, σ, sección 5 y 8
+python casos_v10.py                         :: 7 casos, v1.0 frente a v0.3 (sección 11)
 ```
 
 ## Referencias

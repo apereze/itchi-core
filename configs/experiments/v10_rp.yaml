@@ -1,0 +1,6 @@
+# ITCHI v1.0 (F1): rainfall hazard from local exceedance rates (return
+# periods) instead of the v0.3 percentile matrix. Wind, radii and weights as in
+# configs/default.yaml. Curves: scripts/curvas_lluvia.py (xi by region of
+# influence, 300 km).
+precipitation:
+  method: "return_period"

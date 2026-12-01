@@ -70,6 +70,16 @@ precipitation:
     # climatology): 0.0 = no precipitation hazard; null keeps NaN.
     nan_hazard_value: 0.0
 
+  # H_P method: "matrix" (v0.3: matrix above on the local percentiles) or
+  # "return_period" (v1.0, F1: itchi.rainfall on the rarity curves written
+  # by scripts/curvas_lluvia.py; docs/f1_peligro_lluvia.md). Used by
+  # itchi.cases (rain_settings_from_config), not by compute_itchi_snapshot.
+  method: "matrix"
+  return_period:
+    curves: "data/processed/mswep_v3_rainfall_curves_may_nov.nc"
+    rule: "a"          # entry of the +1: "a" weaker axis P75 -> P95; "b" P95 -> T2
+    hp_nodes: null     # null: H_P = S / 4; else [[S, H], ...] from [0, 0] to [4, 1]
+
   # Local percentiles of 6, 24 and 72 h (wet windows, without the
   # sufficiency filter: p_wet_raw)
   climatology_6h: "data/processed/mswep_v3_6h_percentiles_may_nov.nc"

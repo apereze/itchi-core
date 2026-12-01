@@ -28,7 +28,16 @@ F1 of ITCHI v1.0: rainfall hazard H_P from local exceedance rates
   (regional L-moments by default; joint ML is biased by ~-0.015),
   season bootstrap (`pooled_top`, `bootstrap_gpd_levels`,
   `bootstrap_common_xi`), and `fit_local_xi` (shape by region of
-  influence, Burn 1990; 500 km in curvas_lluvia.py) with `haversine_km`.
+  influence, Burn 1990; 300 km in curvas_lluvia.py, 500 km as
+  sensitivity) with `haversine_km`.
+- `precipitation.method` ("matrix" | "return_period") and
+  `precipitation.return_period` in configs/default.yaml;
+  `config.rain_settings_from_config`; overlay
+  `configs/experiments/v10_rp.yaml`.
+- `pipeline.compute_itchi_snapshot(hazard_precip=...)`: precomputed H_P.
+- `itchi.cases`: v1.0 experiments (`experiment_rain`, `read_rain_curves`,
+  `rain_hazard_rp`); the case cache is recomputed when its experiments
+  change. `scripts/casos_v10.py`: 7 cases, v1.0 against v0.3.
 - `scripts/periodos_retorno.py`: `level_rate` (events per season on fixed
   levels, 1-2000 mm) and `season_peaks` (15 largest peaks per season in the
   Mexico box); options `--sin-niveles`, `--picos-temporada`.

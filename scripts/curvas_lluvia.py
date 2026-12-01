@@ -5,7 +5,7 @@ Lee data/processed/mswep_v3_return_periods_may_nov.nc (scripts/periodos_retorno.
 data/processed/mswep_v3_rainfall_curves_may_nov.nc con lo que necesita itchi.rainfall:
 
     gpd_u, gpd_rate        (duration, lat, lon)          umbral y eventos por temporada sobre él
-    gpd_xi                 (duration, lat, lon)          forma por región de influencia (radio 500 km,
+    gpd_xi                 (duration, lat, lon)          forma por región de influencia (radio 300 km,
                                                          celdas de México en tierra); fuera de la caja de
                                                          México, la forma nacional
     gpd_xi_national        (duration)                    forma común de México (diagnóstico)
@@ -72,8 +72,8 @@ class ConfigCurvas:
     bootstrap: int = 0
     prueba_xi: bool = False
     seed: int = 20261201
-    radio_xi: float = 500.0              # km; 0 = forma nacional única
-    radio_sensibilidad: float = 300.0    # km; solo diagnóstico (0 = omitir)
+    radio_xi: float = 300.0              # km; 0 = forma nacional única (decisión del 1 dic 2026)
+    radio_sensibilidad: float = 500.0    # km; solo diagnóstico (0 = omitir)
     min_pixeles_xi: int = 100
 
 

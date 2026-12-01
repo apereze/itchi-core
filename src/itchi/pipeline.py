@@ -169,6 +169,7 @@ def compute_itchi_snapshot(
     r_w06_kwargs: Mapping[str, Any] | None = None,
     precip_matrix: Mapping[str, Any] | None = None,
     precipitation_nan_value: float | None = 0.0,
+    hazard_precip: ArrayLike | None = None,
     wind_tail_end_kt: float | None = TAIL_END_WIND_MS / KNOT_TO_MS,
     wind_absolute_nodes: tuple[tuple[float, float], ...] = SAFFIR_SIMPSON_HAZARD_NODES,
     r34_mean_km: float | None = None,
@@ -260,6 +261,9 @@ def compute_itchi_snapshot(
     precipitation_nan_value : float or None, default=0.0
         H_P where it is NaN (missing P6 or 6-h percentile); None keeps NaN.
         The cells are reported in "H_P_missing".
+    hazard_precip : array_like or None, default=None
+        Precomputed H_P on the grid (e.g. v1.0, itchi.rainfall.rainfall_hazard);
+        when given, the percentile matrix and the quantiles are not used.
     wind_tail_end_kt : float or None, default=12 m s-1 (23.3 kt)
         End of the tail at a wind speed (kt, < 34); the tail never extends
         beyond R_W06_q. None keeps the tail down to R_W06_q.
@@ -290,15 +294,20 @@ def compute_itchi_snapshot(
     if vmax is None:
         raise ValueError(f"vmax_kt must be finite and > 0. Received: {vmax_kt}")
 
-    # 1. Precipitation: P6 x (R24, A72) matrix
-    matrix = PRECIP_MATRIX if precip_matrix is None else precip_matrix
-    hazard_precip = compute_precipitation_matrix_hazard(
-        precipitation=p6,
-        quantiles_6h=quantiles_6h,
-        escalation_values={"R24": r24, "A72": a72},
-        escalation_quantiles={"R24": quantiles_24h, "A72": quantiles_72h},
-        matrix=matrix,
-    )
+    # 1. Precipitation: P6 x (R24, A72) matrix, unless H_P is given (v1.0)
+    if hazard_precip is None:
+        matrix = PRECIP_MATRIX if precip_matrix is None else precip_matrix
+        hazard_precip = compute_precipitation_matrix_hazard(
+            precipitation=p6,
+            quantiles_6h=quantiles_6h,
+            escalation_values={"R24": r24, "A72": a72},
+            escalation_quantiles={"R24": quantiles_24h, "A72": quantiles_72h},
+            matrix=matrix,
+        )
+    else:
+        hazard_precip = np.asarray(hazard_precip, dtype=float)
+        if hazard_precip.shape != np.shape(lon):
+            raise ValueError(f"hazard_precip has shape {hazard_precip.shape}; the grid is {np.shape(lon)}.")
     precip_missing = _missing(hazard_precip)
     if precipitation_nan_value is not None:
         hazard_precip = _fill_missing(hazard_precip, float(precipitation_nan_value))

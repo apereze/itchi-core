@@ -7,10 +7,12 @@ For a tropical cyclone of the catalogue (CASES) it
    (load_track);
 2. keeps the positions whose attribution region (ROCLOUD with R_W06 floor,
    largest quadrant) reaches a land cell of Mexico (select_positions);
-3. reads P6, R24 and A72 of MSWEP V3 and the 6/24/72-h percentiles;
+3. reads P6, R24 and A72 of MSWEP V3 and the 6/24/72-h percentiles (v0.3)
+   or the rarity curves (v1.0, precipitation.method = "return_period");
 4. computes ITCHI with pipeline.compute_itchi_snapshot at every position for
    each experiment (by default only the configuration of configs/default.yaml)
-   and the continuous H_P at every 6-h time (compute_case_fields);
+   and the continuous H_P at every 6-h time (compute_case_fields); v1.0
+   experiments get H_P from itchi.rainfall.rainfall_hazard;
 5. aggregates by municipality (itchi.municipal) and summarises: classes,
    ordinal check against the declaratorias, lead time before an event.
 
@@ -31,13 +33,20 @@ import pandas as pd
 import xarray as xr
 
 from itchi.climatology import load_percentile_climatology
-from itchi.config import get_project_root, itchi_settings_from_config, load_default_config, load_experiment_config
+from itchi.config import (
+    get_project_root,
+    itchi_settings_from_config,
+    load_default_config,
+    load_experiment_config,
+    rain_settings_from_config,
+)
 from itchi.constants import QUADRANTS
 from itchi.ibtracs import _decode_text_sequence, get_ibtracs_storm_ids, ibtracs_to_track_dataframe, read_ibtracs_dataset
 from itchi.municipal import land_mask, load_municipalities, municipal_values
 from itchi.parametric_radii import add_parametric_radii
 from itchi.plotting import classify_itchi_to_siat_levels
 from itchi.precipitation import compute_antecedent_precipitation, compute_precipitation_matrix_hazard
+from itchi.rainfall import rainfall_hazard
 from itchi.rocloud import DEFAULT_ROCLOUD_COLUMN_MAP, ROCLOUD_TEXT_COLUMNS, standardize_rocloud_text_dataframe
 from itchi.tracks import DEFAULT_R34_COLUMN_MAP, filter_synoptic_times
 from itchi.units import NAUTICAL_MILE_TO_KM
@@ -142,6 +151,40 @@ def experiment_settings(cfg: CaseConfig | None = None) -> dict[str, dict]:
     cfg = CaseConfig() if cfg is None else cfg
     return {tag: itchi_settings_from_config(None if f is None else load_experiment_config(local_path(f)))
             for tag, f in cfg.experiments.items()}
+
+
+def experiment_rain(cfg: CaseConfig | None = None) -> dict[str, dict]:
+    """
+    Experimentos con H_P por periodos de retorno (v1.0): {tag: {"curves",
+    "rule", "hp_nodes"}}; los que no aparecen usan la matriz de percentiles.
+    """
+    cfg = CaseConfig() if cfg is None else cfg
+    out = {}
+    for tag, f in cfg.experiments.items():
+        r = rain_settings_from_config(load_default_config() if f is None else load_experiment_config(local_path(f)))
+        if r is not None:
+            out[tag] = r
+    return out
+
+
+def read_rain_curves(path, template: xr.DataArray) -> xr.Dataset:
+    """Curvas de rareza (scripts/curvas_lluvia.py) en la malla de template."""
+    path = local_path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"no existe {path}: correr scripts/curvas_lluvia.py")
+    with xr.open_dataset(path) as ds:
+        keep = [v for v in ("gpd_u", "gpd_rate", "gpd_sigma", "gpd_xi", "level_rate", "node_level", "node_rate")
+                if v in ds]
+        sub = ds[keep].reindex(lat=template["lat"].values, lon=template["lon"].values,
+                               method="nearest", tolerance=1e-3)
+        return sub.load()
+
+
+def rain_hazard_rp(p6, r24, a72, curves: xr.Dataset, rule: str = "a",
+                   hp_nodes=None) -> np.ndarray:
+    """H_P de v1.0 (time, lat, lon) con itchi.rainfall.rainfall_hazard."""
+    res = rainfall_hazard(np.asarray(p6), np.asarray(r24), np.asarray(a72), curves, rule=rule, hp_nodes=hp_nodes)
+    return np.asarray(res["hp"], np.float32)
 
 
 # ============================================================================
@@ -274,13 +317,15 @@ def siat_class(x) -> np.ndarray:
 
 def compute_case_fields(track: pd.DataFrame, p6: xr.DataArray, r24: xr.DataArray, a72: xr.DataArray,
                         q6: dict, q24: dict, q72: dict, settings: dict[str, dict],
-                        verbose: bool = True) -> xr.Dataset:
+                        verbose: bool = True, rain_rp: dict[str, dict] | None = None) -> xr.Dataset:
     """
     ITCHI de cada experimento en las posiciones de track (tiempos dentro de
     p6) y H_P continuo de cada experimento en todos los tiempos de p6.
 
     No lee archivos: track es la trayectoria aumentada (load_track +
     select_positions) y p6, r24, a72 son DataArrays (time, lat, lon).
+    rain_rp: {tag: {"curves": Dataset en la malla de p6, "rule", "hp_nodes"}}
+    para los experimentos de v1.0 (H_P por periodos de retorno).
     """
     from itchi.pipeline import compute_itchi_snapshot
 
@@ -293,6 +338,10 @@ def compute_case_fields(track: pd.DataFrame, p6: xr.DataArray, r24: xr.DataArray
 
     q_np = [{k: np.asarray(v) for k, v in q.items()} for q in (q6, q24, q72)]
     tags = list(settings)
+    rain_rp = rain_rp or {}
+    hp_rp = {tag: rain_hazard_rp(p6.values, r24.values, a72.values, r["curves"], r.get("rule", "a"),
+                                 r.get("hp_nodes"))
+             for tag, r in rain_rp.items() if tag in settings}
     nt, shape = len(track), lon2d.shape
     store = {k: np.zeros((len(tags), nt, *shape), np.float32) for k in ("ITCHI", "H_P", "H_W")}
     m_dir = np.zeros((nt, *shape), np.int8)
@@ -315,7 +364,9 @@ def compute_case_fields(track: pd.DataFrame, p6: xr.DataArray, r24: xr.DataArray
         )
         for e, tag in enumerate(tags):
             try:
-                res = compute_itchi_snapshot(p6.values[j], r24.values[j], a72.values[j], **common, **settings[tag])
+                extra = {"hazard_precip": hp_rp[tag][j]} if tag in hp_rp else {}
+                res = compute_itchi_snapshot(p6.values[j], r24.values[j], a72.values[j], **common,
+                                             **settings[tag], **extra)
             except ValueError as exc:
                 warnings.warn(f"posición {row['time']}: {exc}; se omite", stacklevel=2)
                 ok[i] = False
@@ -336,6 +387,7 @@ def compute_case_fields(track: pd.DataFrame, p6: xr.DataArray, r24: xr.DataArray
 
     # H_P continuo (no depende de la posición del ciclón)
     hp_cont = np.stack([
+        hp_rp[tag] if tag in hp_rp else
         np.asarray(precipitation_hazard(p6.values, r24.values, a72.values, *q_np,
                                         spec=settings[tag]["precip_matrix"],
                                         nan_value=settings[tag]["precipitation_nan_value"]), np.float32)
@@ -375,6 +427,10 @@ def case_grid(season: int, cfg: CaseConfig | None = None) -> tuple[np.ndarray, n
         return p["lat"].values.copy(), p["lon"].values.copy()
 
 
+def _exp_label(cfg: CaseConfig) -> str:
+    return "; ".join(f"{k}: {v or 'configs/default.yaml'}" for k, v in cfg.experiments.items())
+
+
 def load_or_compute(case: str, cfg: CaseConfig | None = None, force: bool = False, verbose: bool = True):
     """
     Campos del caso (caché en cfg.cache_dir), trayectoria completa, municipios.
@@ -395,7 +451,11 @@ def load_or_compute(case: str, cfg: CaseConfig | None = None, force: bool = Fals
     ds = None
     if f.exists() and not force:
         ds = xr.load_dataset(f)
-        if verbose:
+        if list(ds["exp"].values) != list(cfg.experiments) or ds.attrs.get("experiments") != _exp_label(cfg):
+            if verbose:
+                print(f"{case}: el caché tiene otros experimentos ({list(ds['exp'].values)}); se recalcula")
+            ds = None
+        elif verbose:
             print(f"{case}: leyendo {f.name} ({ds.sizes['time']} posiciones)")
     if ds is None:
         land = land_mask(pix, (lat.size, lon.size))
@@ -408,9 +468,14 @@ def load_or_compute(case: str, cfg: CaseConfig | None = None, force: bool = Fals
         p6, r24, a72 = read_precip(pd.DatetimeIndex(track["time"]), cfg)
         template = p6.isel(time=0, drop=True)
         q6, q24, q72 = read_climatologies(template, cfg)
-        ds = compute_case_fields(track, p6, r24, a72, q6, q24, q72, experiment_settings(cfg), verbose)
-        ds.attrs.update(case=case, municipal_stat=cfg.municipal_stat,
-                        experiments="; ".join(f"{k}: {v or 'configs/default.yaml'}" for k, v in cfg.experiments.items()))
+        rain = experiment_rain(cfg)
+        curves = {p: read_rain_curves(p, template) for p in {r["curves"] for r in rain.values()}}
+        rain_rp = {tag: {**r, "curves": curves[r["curves"]]} for tag, r in rain.items()}
+        ds = compute_case_fields(track, p6, r24, a72, q6, q24, q72, experiment_settings(cfg), verbose,
+                                 rain_rp=rain_rp)
+        ds.attrs.update(case=case, municipal_stat=cfg.municipal_stat, experiments=_exp_label(cfg),
+                        rain_return_period="; ".join(f"{k}: {v['curves']} (rule {v['rule']})"
+                                                     for k, v in rain.items()))
         ds.to_netcdf(f, encoding={v: {"zlib": True, "complevel": 2} for v in ds.data_vars})
         if verbose:
             print(f"  guardado {f} ({f.stat().st_size / 1e6:.0f} MB)")

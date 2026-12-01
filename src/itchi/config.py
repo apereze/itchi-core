@@ -208,3 +208,28 @@ def itchi_settings_from_config(
         "lambda_direct": float(weights["lambda_direct"]),
         "mu_indirect": float(weights["mu_indirect"]),
     }
+
+
+def rain_settings_from_config(config: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """
+    H_P method of a configuration (precipitation.method).
+
+    Returns None for "matrix" (v0.3; compute_itchi_snapshot computes H_P from
+    the percentiles) and, for "return_period" (v1.0), a dict with "curves"
+    (path), "rule" ("a" or "b") and "hp_nodes" (tuple of (S, H) or None) for
+    itchi.rainfall.rainfall_hazard.
+    """
+    cfg = load_default_config() if config is None else config
+    pc = cfg["precipitation"]
+    method = str(pc.get("method", "matrix"))
+    if method == "matrix":
+        return None
+    if method != "return_period":
+        raise ValueError(f"precipitation.method must be 'matrix' or 'return_period': {method!r}")
+    rp = pc.get("return_period", {})
+    nodes = rp.get("hp_nodes")
+    return {
+        "curves": str(rp["curves"]),
+        "rule": str(rp.get("rule", "a")),
+        "hp_nodes": None if nodes is None else tuple((float(a), float(b)) for a, b in nodes),
+    }
