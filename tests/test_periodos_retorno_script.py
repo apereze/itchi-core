@@ -139,3 +139,29 @@ def test_full_threshold_flag_arid_pixel() -> None:
     full = res["fits"][6]["full_threshold"]
     assert not full[2, 1] and full[0, 0]
     assert res["fits"][6]["gpd"]["rate"][2, 1] < 3.0 or np.isnan(res["fits"][6]["gpd"]["rate"][2, 1])
+
+
+def test_compute_level_rates_and_season_peaks() -> None:
+    """v1.0: lambda on fixed levels and the m largest peaks of each season inside the box."""
+    read, data = _reader(seed=5)
+    caja = {"lat": (20.05, 20.25), "lon": (-100.5, -99.5)}          # filas 1-2, todas las columnas
+    cfg = _cfg(durations=(6, 72), picos_temporada=5, caja_picos=caja)
+    res = pr.compute(cfg, read, verbose=False)
+    jj, ii = res["state"]["box"]
+    np.testing.assert_array_equal(jj, [1, 2])
+    levels = np.asarray(cfg.niveles_mm)
+    for d in cfg.durations:
+        cnt = np.zeros((levels.size, LAT.size, LON.size))
+        for iy, year in enumerate(cfg.years):
+            pk = declustered_peaks(running_sum(data[year][3].astype(float), d // 6), cfg.separacion_h[d] // 6,
+                                   cfg.wet)
+            cnt += (pk[None] >= levels[:, None, None, None]).sum(axis=1)
+            for a, j in enumerate(jj):
+                for b, i in enumerate(ii):
+                    v = np.sort(pk[:, j, i][np.isfinite(pk[:, j, i])])[::-1][:5]
+                    np.testing.assert_allclose(res["state"]["sp"][d][iy, : v.size, a, b], v, rtol=1e-6)
+        np.testing.assert_allclose(res["fits"][d]["level_rate"], cnt / 26.0, rtol=1e-6)
+        # the level curve meets the GPD threshold: rate at u ~ (K+1) / 26
+        u = res["fits"][d]["gpd"]["u"]
+        k = np.searchsorted(levels, u[0, 0], side="right") - 1
+        assert res["fits"][d]["level_rate"][k, 0, 0] >= (cfg.k + 1) / 26.0

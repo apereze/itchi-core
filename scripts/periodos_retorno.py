@@ -28,6 +28,12 @@ Productos (data/processed/mswep_v3_return_periods_may_nov.nc):
                                                      0 si el umbral cayó en el piso de 1 mm
     events_above_pct  (duration, quantile, lat, lon) eventos independientes por temporada con
                                                      pico >= percentil q (p_wet_raw) del píxel
+    level_rate        (duration, level, lat, lon)    v1.0: eventos independientes por temporada con
+                                                     pico >= cada nivel fijo (1-2000 mm): curva
+                                                     empírica lambda(x) por debajo del umbral GPD
+    season_peaks      (duration, season, prank, lat_box, lon_box)
+                                                     v1.0: los m picos mayores de cada temporada en la
+                                                     caja de México (bootstrap por temporadas)
 
 Uso posterior: itchi.return_periods.gev_return_period / pot_recurrence_interval
 convierten cualquier lluvia en su periodo de retorno con estos parámetros.
@@ -36,6 +42,7 @@ Ejecutar desde scripts/ (Anaconda Prompt, entorno itchi):
     python periodos_retorno.py
     python periodos_retorno.py --durations 24 --sin-picos
     python periodos_retorno.py --sin-percentiles     (no cuenta eventos sobre P75-P99)
+    python periodos_retorno.py --picos-temporada 0   (sin season_peaks: archivo menor)
 """
 
 from __future__ import annotations
@@ -58,7 +65,9 @@ except ModuleNotFoundError:   # paquete no instalado: usar src/ del repo
 
 from itchi.return_periods import (
     count_at_or_above,
+    count_on_levels,
     declustered_peaks,
+    default_rate_levels,
     empirical_pot_level,
     fit_gev_lmoments,
     fit_gpd_top_k,
@@ -100,6 +109,13 @@ class ConfigRP:
     percentiles_var: str = "p_wet_raw"
     percentiles_q: tuple = (0.75, 0.90, 0.95, 0.99)
     contar_percentiles: bool = True
+
+    # v1.0: curva empírica lambda(x) en niveles fijos (misma separación de eventos que la GPD)
+    contar_niveles: bool = True
+    niveles_mm: tuple = tuple(default_rate_levels())
+    # v1.0: m picos mayores por temporada (bootstrap de temporadas) en una caja; 0 = no guardar
+    picos_temporada: int = 15
+    caja_picos: dict = field(default_factory=lambda: {"lat": (13.5, 33.5), "lon": (-119.0, -85.0)})
 
     filas_por_banda: int = 30            # memoria: filas de latitud procesadas a la vez
     guardar_picos: bool = True
@@ -156,6 +172,16 @@ def contiguous(times: np.ndarray, values: np.ndarray) -> np.ndarray:
     out = np.full((int(pos[-1]) + 1,) + values.shape[1:], np.nan, dtype=values.dtype)
     out[pos] = values
     return out
+
+
+def box_index(lat: np.ndarray, lon: np.ndarray, caja: dict) -> tuple[np.ndarray, np.ndarray]:
+    """Índices de filas y columnas de la malla dentro de la caja (cualquier orden de lat)."""
+
+    jj = np.nonzero((lat >= caja["lat"][0]) & (lat <= caja["lat"][1]))[0]
+    ii = np.nonzero((lon >= caja["lon"][0]) & (lon <= caja["lon"][1]))[0]
+    if jj.size == 0 or ii.size == 0:
+        raise ValueError(f"La caja {caja} no tiene píxeles en la malla.")
+    return jj, ii
 
 
 def load_percentiles(cfg: ConfigRP) -> Callable[[np.ndarray, np.ndarray], dict]:
@@ -219,6 +245,14 @@ def compute(cfg: ConfigRP, read: Callable[[int], tuple | None], verbose: bool = 
             thr = thresholds(lat, lon) if thresholds is not None else {}
             state["thr"] = thr
             state["cnt"] = {d: np.zeros(t.shape, np.int32) for d, t in thr.items()}
+            levels = np.asarray(cfg.niveles_mm, float)
+            state["lev"] = ({d: np.zeros((levels.size, ny, nx), np.int32) for d in cfg.durations}
+                            if cfg.contar_niveles else {})
+            if cfg.picos_temporada > 0:
+                jj, ii = box_index(np.asarray(lat), np.asarray(lon), cfg.caja_picos)
+                state["box"] = (jj, ii)
+                state["sp"] = {d: np.full((len(years), cfg.picos_temporada, jj.size, ii.size), np.nan,
+                                          np.float32) for d in cfg.durations}
         elif (ny, nx) != state["am"][cfg.durations[0]].shape[1:]:
             raise ValueError(f"{year}: la malla no coincide con la de los años anteriores.")
 
@@ -233,6 +267,14 @@ def compute(cfg: ConfigRP, read: Callable[[int], tuple | None], verbose: bool = 
                 state["n_pk"][d][band] += np.isfinite(r).any(axis=0)
                 if d in state["cnt"]:
                     state["cnt"][d][:, band] += count_at_or_above(peaks, state["thr"][d][:, band])
+                if d in state["lev"]:
+                    state["lev"][d][:, band] += count_on_levels(peaks, cfg.niveles_mm)
+                if "sp" in state:
+                    jj, ii = state["box"]
+                    rows = np.nonzero((jj >= band.start) & (jj < band.stop))[0]
+                    if rows.size:
+                        sub = peaks[:, jj[rows] - band.start][:, :, ii]
+                        state["sp"][d][iy][:, rows] = update_top_k(None, sub, cfg.picos_temporada)
         leidos.append(year)
         if verbose:
             print(f"  {year}: {p6.shape[0]} pasos · {(time.time() - t0) / 60:.1f} min")
@@ -265,6 +307,9 @@ def compute(cfg: ConfigRP, read: Callable[[int], tuple | None], verbose: bool = 
             with np.errstate(invalid="ignore", divide="ignore"):
                 rate_q = state["cnt"][d] / n_pk
             fits[d]["events_above_pct"] = np.where(np.isfinite(state["thr"][d]) & (n_pk > 0), rate_q, np.nan)
+        if d in state["lev"]:
+            with np.errstate(invalid="ignore", divide="ignore"):
+                fits[d]["level_rate"] = np.where(n_pk > 0, state["lev"][d] / n_pk, np.nan)
     return {"state": state, "fits": fits, "years": years, "leidos": leidos}
 
 
@@ -302,6 +347,15 @@ def to_dataset(res: dict, cfg: ConfigRP):
     ds["rl_pot_emp"] = (("duration", "R") + sp, stack(lambda d: res["fits"][d]["rl_pot_emp"]))
     ds["gpd_full_threshold"] = (("duration",) + sp,
                                 stack(lambda d: res["fits"][d]["full_threshold"]).astype(np.int8))
+    if all("level_rate" in res["fits"][d] for d in durs):
+        ds = ds.assign_coords(level=("level", list(cfg.niveles_mm)))
+        ds["level_rate"] = (("duration", "level") + sp, stack(lambda d: res["fits"][d]["level_rate"]))
+    if "sp" in st:
+        jj, ii = st["box"]
+        ds = ds.assign_coords(prank=("prank", np.arange(1, cfg.picos_temporada + 1)),
+                              lat_box=("lat_box", lat[jj]), lon_box=("lon_box", lon[ii]))
+        ds["season_peaks"] = (("duration", "season", "prank", "lat_box", "lon_box"),
+                              stack(lambda d: st["sp"][d]))
     if all("events_above_pct" in res["fits"][d] for d in durs):
         ds = ds.assign_coords(quantile=("quantile", list(cfg.percentiles_q)))
         ds["events_above_pct"] = (("duration", "quantile") + sp,
@@ -329,6 +383,13 @@ def to_dataset(res: dict, cfg: ConfigRP):
         attrs["peaks"] = dict(units=mm, long_name="largest independent peaks of R_d, descending")
     attrs["gpd_full_threshold"] = dict(units="1", long_name="1: K+1 peaks >= peak_min_mm, threshold in the tail; "
                                        "0: fewer peaks, gpd_u is the wet floor (arid pixel)")
+    if "level_rate" in ds:
+        attrs["level"] = dict(units="mm", long_name="fixed rainfall levels of the empirical exceedance rate")
+        attrs["level_rate"] = dict(units="events per season",
+                                   long_name="independent events with peak >= level (same declustering as the GPD)")
+    if "season_peaks" in ds:
+        attrs["season_peaks"] = dict(units=mm, long_name="largest independent peaks of each season, "
+                                     "descending (box around Mexico), for the season bootstrap")
     if "events_above_pct" in ds:
         attrs["events_above_pct"] = dict(units="events per season",
                                          long_name=f"independent events with peak >= {cfg.percentiles_var} "
@@ -388,9 +449,13 @@ if __name__ == "__main__":
     ap.add_argument("--sin-picos", action="store_true", help="no guarda los picos (archivo menor)")
     ap.add_argument("--sin-percentiles", action="store_true",
                     help="no cuenta eventos sobre los percentiles de v0.2")
+    ap.add_argument("--picos-temporada", type=int, default=ConfigRP.picos_temporada,
+                    help="picos por temporada guardados para el bootstrap (0 = no guardar)")
+    ap.add_argument("--sin-niveles", action="store_true", help="no cuenta eventos en niveles fijos")
     ap.add_argument("--out", default=ConfigRP.out_file)
     a = ap.parse_args()
     run(ConfigRP(durations=tuple(a.durations), filas_por_banda=a.filas_por_banda,
                  guardar_picos=not a.sin_picos, contar_percentiles=not a.sin_percentiles,
+                 contar_niveles=not a.sin_niveles, picos_temporada=a.picos_temporada,
                  out_file=a.out))
 

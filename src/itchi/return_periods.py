@@ -35,6 +35,9 @@ Coles, S. (2001). An Introduction to Statistical Modeling of Extreme Values.
 Hosking, J. R. M. (1990). L-moments: analysis and estimation of distributions
     using linear combinations of order statistics. J. R. Stat. Soc. B, 52(1),
     105-124. https://doi.org/10.1111/j.2517-6161.1990.tb01775.x
+Hosking, J. R. M. and Wallis, J. R. (1997). Regional Frequency Analysis: An
+    Approach Based on L-Moments. Cambridge University Press.
+    https://doi.org/10.1017/CBO9780511529443
 Hosking, J. R. M. and Wallis, J. R. (1987). Parameter and quantile estimation
     for the generalized Pareto distribution. Technometrics, 29(3), 339-349.
     https://doi.org/10.1080/00401706.1987.10488243
@@ -283,6 +286,25 @@ def gev_return_period(x, xi, sigma, mu) -> np.ndarray:
 # ============================================================
 
 
+def threshold_excesses(top: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Threshold and excesses of the K+1 largest peaks (descending, NaN-padded).
+
+    u is the last finite peak (the (K+1)-th when there are K+1 peaks), the
+    excesses are the peaks above it minus u (NaN-padded) and n_exc their
+    number per pixel.
+    """
+    top = np.asarray(top, dtype=float)
+    finite = np.isfinite(top)
+    n_peaks = finite.sum(axis=0)
+    idx_u = np.clip(n_peaks - 1, 0, None)
+    u = np.take_along_axis(top, idx_u[None, ...], axis=0)[0]
+    n_exc = np.maximum(n_peaks - 1, 0)
+    rows = np.arange(top.shape[0]).reshape((-1,) + (1,) * (top.ndim - 1))
+    exc = np.where(finite & (rows < n_exc), top - u, np.nan)
+    return u, exc, n_exc
+
+
 def fit_gpd_top_k(
     top: np.ndarray,
     n_seasons: float | np.ndarray,
@@ -309,14 +331,7 @@ def fit_gpd_top_k(
         "u" (threshold, mm), "sigma", "xi", "rate" (events per season above
         u), "n_exc", "xi_clipped" (bool).
     """
-    top = np.asarray(top, dtype=float)
-    finite = np.isfinite(top)
-    n_peaks = finite.sum(axis=0)
-    idx_u = np.clip(n_peaks - 1, 0, None)
-    u = np.take_along_axis(top, idx_u[None, ...], axis=0)[0]
-    n_exc = np.maximum(n_peaks - 1, 0)
-    rows = np.arange(top.shape[0]).reshape((-1,) + (1,) * (top.ndim - 1))
-    exc = np.where(finite & (rows < n_exc), top - u, np.nan)
+    u, exc, n_exc = threshold_excesses(top)
 
     l1, l2, _, _ = sample_lmoments(exc)
     with np.errstate(invalid="ignore", divide="ignore"):
@@ -421,3 +436,384 @@ def events_per_season_above_percentile(q: float, wet_frequency, windows_per_seas
     clustering of exceedances within one storm, so it is an upper bound.
     """
     return (1.0 - q) * np.asarray(wet_frequency, dtype=float) * windows_per_season / (duration_h / 6)
+
+
+# ============================================================
+# v1.0: empirical rates on fixed levels, GPD with a common shape, bootstrap
+# ============================================================
+
+
+def default_rate_levels(lo: float = 1.0, hi: float = 2000.0, n: int = 56) -> np.ndarray:
+    """
+    Log-spaced rainfall levels (mm) for the empirical exceedance rate:
+    1-2000 mm in 56 levels, about 15 % apart (same grid for every duration).
+    """
+    return np.round(np.geomspace(lo, hi, n), 3)
+
+
+def count_on_levels(peaks: np.ndarray, levels: Sequence[float]) -> np.ndarray:
+    """
+    Number of peaks >= each level, with the same ascending levels for every
+    pixel.
+
+    Same result as count_at_or_above(peaks, levels[:, None, ...]), but as a
+    histogram of the finite peaks (cost proportional to the number of peaks,
+    not to time steps x levels).
+
+    Parameters
+    ----------
+    peaks : numpy.ndarray
+        (time, ...) peak values, NaN where there is no peak.
+    levels : sequence of float
+        Strictly increasing 1-D levels.
+
+    Returns
+    -------
+    numpy.ndarray
+        (n_levels, ...) int32 counts.
+    """
+    p = np.asarray(peaks, dtype=float)
+    lv = np.asarray(levels, dtype=float)
+    if lv.ndim != 1 or np.any(np.diff(lv) <= 0):
+        raise ValueError("levels must be 1-D and strictly increasing.")
+    cells = p.shape[1:]
+    ncell = int(np.prod(cells, dtype=np.int64))
+    flat = p.reshape(p.shape[0], ncell)
+    finite = np.isfinite(flat)
+    _, c_idx = np.nonzero(finite)                       # same C order as flat[finite]
+    b = np.searchsorted(lv, flat[finite], side="right")  # number of levels <= value
+    hist = np.bincount(b * ncell + c_idx, minlength=(lv.size + 1) * ncell)
+    ge = np.cumsum(hist.reshape(lv.size + 1, ncell)[::-1], axis=0)[::-1]
+    return ge[1:].reshape((lv.size,) + cells).astype(np.int32)
+
+
+def gpd_rate(x, u, sigma, xi, rate) -> np.ndarray:
+    """
+    Exceedance rate lambda(x) = rate * [1 + xi (x - u) / sigma]^(-1/xi), in
+    events per season, for x >= u; NaN below u; 0 beyond the upper bound
+    (xi < 0).
+    """
+    x, u, sigma, xi, rate = (np.asarray(a, dtype=float) for a in (x, u, sigma, xi, rate))
+    z = (x - u) / sigma
+    small = np.abs(xi) < 1e-6
+    xi_safe = np.where(small, 1.0, xi)
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        base = 1.0 + xi_safe * z
+        surv = np.where(small, np.exp(-z), np.where(base > 0, base ** (-1.0 / xi_safe), 0.0))
+        lam = rate * surv
+    return np.where(np.isfinite(x) & (x >= u) & np.isfinite(sigma), lam, np.nan)
+
+
+def gpd_level(lam, u, sigma, xi, rate, rtol: float = 1e-9) -> np.ndarray:
+    """
+    Inverse of gpd_rate: the rainfall reached lam times per season. NaN where
+    lam > rate (below the threshold; up to a relative tolerance rtol, so that
+    lam = rate returns u despite rounding).
+    """
+    lam, u, sigma, xi, rate = (np.asarray(a, dtype=float) for a in (lam, u, sigma, xi, rate))
+    with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+        ratio = rate / lam
+        ok = ratio >= 1.0 - rtol
+        ratio = np.maximum(ratio, 1.0)
+        small = np.abs(xi) < 1e-6
+        xi_safe = np.where(small, 1.0, xi)
+        x = np.where(small, u + sigma * np.log(ratio), u + sigma / xi_safe * (ratio ** xi_safe - 1.0))
+    return np.where(ok, x, np.nan)
+
+
+def gpd_sigma_fixed_xi(
+    excess: np.ndarray,
+    xi,
+    method: str = "ml",
+    min_excesses: int = 20,
+    n_iter: int = 40,
+) -> np.ndarray:
+    """
+    GPD scale per pixel for a given (common) shape xi.
+
+    Parameters
+    ----------
+    excess : numpy.ndarray
+        Excesses over the threshold (n, ...), NaN-padded.
+    xi : float or numpy.ndarray
+        Shape (Coles sign), scalar or broadcastable to the pixel axes; > -1.
+    method : {"ml", "lmom"}, default="ml"
+        "ml": maximum likelihood, root of sum y / (sigma + xi y) = n / (1 + xi)
+        (safeguarded Newton inside a bracket; the left side decreases with
+        sigma). "lmom": sigma = (1 - xi) * mean excess, as fit_gpd_top_k.
+    min_excesses : int, default=20
+        NaN below this number of excesses.
+    n_iter : int, default=40
+        Newton/bisection iterations (ml).
+
+    Returns
+    -------
+    numpy.ndarray
+        sigma (mm), NaN where invalid.
+    """
+    y = np.asarray(excess, dtype=float)
+    ok = np.isfinite(y)
+    n = ok.sum(axis=0)
+    y0 = np.where(ok, y, 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = y0.sum(axis=0) / n
+    xi_b = np.broadcast_to(np.asarray(xi, dtype=float), mean.shape).astype(float)
+    if np.any(xi_b <= -1.0):
+        raise ValueError("xi must be > -1.")
+
+    if method == "lmom":
+        sigma = (1.0 - xi_b) * mean
+    elif method == "ml":
+        ymax = y0.max(axis=0)
+        target = n / (1.0 + xi_b)
+        lo = np.maximum(-xi_b * ymax, 0.0)                       # support: sigma + xi y > 0
+        hi = (1.0 + xi_b) * mean + np.maximum(-xi_b, 0.0) * ymax  # g(hi) <= target
+        s = np.clip((1.0 - xi_b) * mean, lo, hi)
+        with np.errstate(invalid="ignore", divide="ignore", over="ignore"):
+            for _ in range(n_iter):
+                d = s + xi_b * y0
+                g = (y0 / d).sum(axis=0)
+                dg = -(y0 / d ** 2).sum(axis=0)
+                h = g - target
+                lo = np.where(h > 0, s, lo)
+                hi = np.where(h <= 0, s, hi)
+                step = s - h / dg
+                inside = np.isfinite(step) & (step >= lo) & (step <= hi)
+                s = np.where(inside, step, 0.5 * (lo + hi))
+        sigma = s
+    else:
+        raise ValueError(f"method must be 'ml' or 'lmom': {method!r}")
+    good = (n >= min_excesses) & np.isfinite(sigma) & (sigma > 0)
+    return np.where(good, sigma, np.nan)
+
+
+def gpd_loglik(excess: np.ndarray, sigma, xi) -> np.ndarray:
+    """
+    GPD log-likelihood per pixel (sum over axis 0, NaN excesses ignored);
+    -inf outside the support, NaN where sigma is NaN.
+    """
+    y = np.asarray(excess, dtype=float)
+    ok = np.isfinite(y)
+    n = ok.sum(axis=0)
+    sigma = np.asarray(sigma, dtype=float)
+    xi_b = np.broadcast_to(np.asarray(xi, dtype=float), sigma.shape)
+    small = np.abs(xi_b) < 1e-6
+    xi_safe = np.where(small, 1.0, xi_b)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        a = xi_b * np.where(ok, y, 0.0) / sigma
+        outside = (ok & (1.0 + a <= 0)).any(axis=0)
+        term = np.where(small, np.where(ok, y, 0.0) / sigma, (1.0 + 1.0 / xi_safe) * np.log1p(np.maximum(a, -1 + 1e-300)))
+        ll = -n * np.log(sigma) - np.where(ok, term, 0.0).sum(axis=0)
+    ll = np.where(outside, -np.inf, ll)
+    return np.where(np.isfinite(sigma), ll, np.nan)
+
+
+def _golden_max(f, a: float, b: float, tol: float) -> float:
+    """Maximum of a unimodal f on [a, b] by golden-section search."""
+    r = (math.sqrt(5.0) - 1.0) / 2.0
+    c, d = b - r * (b - a), a + r * (b - a)
+    fc, fd = f(c), f(d)
+    while b - a > tol:
+        if fc >= fd:
+            b, d, fd = d, c, fc
+            c = b - r * (b - a)
+            fc = f(c)
+        else:
+            a, c, fc = c, d, fd
+            d = a + r * (b - a)
+            fd = f(d)
+    return 0.5 * (a + b)
+
+
+def fit_common_xi(
+    excess: np.ndarray,
+    method: str = "lmom",
+    xi_bounds: tuple[float, float] = (-0.5, 0.5),
+    tol: float = 1e-4,
+    min_excesses: int = 20,
+) -> dict[str, np.ndarray | float]:
+    """
+    One GPD shape shared by all pixels, with the scale free per pixel.
+
+    Parameters
+    ----------
+    excess : numpy.ndarray
+        Excesses (n, ...) over each pixel's threshold, NaN-padded.
+    method : {"lmom", "ml"}, default="lmom"
+        "lmom": regional L-moments (Hosking and Wallis, 1997): the
+        record-length weighted mean of the L-CV t = l2 / l1 of the excesses
+        gives xi = 2 - 1 / t (GPD with lower bound 0), and
+        sigma = (1 - xi) * l1 per pixel. "ml": joint maximum likelihood
+        (profile over xi, sigma per pixel by gpd_sigma_fixed_xi). With one
+        free sigma per pixel and ~80 excesses each, the joint ML shape is
+        biased low by about 0.015 (incidental-parameter problem; Monte Carlo
+        in tests), a bias that does not shrink with more pixels.
+    xi_bounds : tuple, default=(-0.5, 0.5)
+        Bounds of xi.
+    tol : float, default=1e-4
+        Tolerance in xi (ml).
+    min_excesses : int, default=20
+        Pixels with fewer excesses are left out (sigma NaN).
+
+    Notes
+    -----
+    Pixels are treated as independent; neighbours share storms, so any
+    within-sample precision of xi is optimistic. Use a season bootstrap
+    (bootstrap_common_xi) for its uncertainty.
+
+    Returns
+    -------
+    dict
+        "xi" (float), "sigma" (pixel axes), "n_pixels", "at_bound" (bool).
+    """
+    y = np.asarray(excess, dtype=float)
+    flat = y.reshape(y.shape[0], -1)
+    n_pix = np.isfinite(flat).sum(axis=0)
+    use = n_pix >= min_excesses
+    if not use.any():
+        raise ValueError("no pixel has enough excesses.")
+    yu = flat[:, use]
+
+    if method == "lmom":
+        l1, l2, _, n = sample_lmoments(yu)
+        t = np.nansum(n * l2 / l1) / np.sum(n[np.isfinite(l2 / l1)])
+        xi_hat = float(np.clip(2.0 - 1.0 / t, *xi_bounds))
+        sigma = gpd_sigma_fixed_xi(y, xi_hat, method="lmom", min_excesses=min_excesses)
+    elif method == "ml":
+
+        def profile(xi: float) -> float:
+            s = gpd_sigma_fixed_xi(yu, xi, method="ml", min_excesses=min_excesses)
+            return float(np.nansum(gpd_loglik(yu, s, xi)))
+
+        xi_hat = _golden_max(profile, xi_bounds[0], xi_bounds[1], tol)
+        sigma = gpd_sigma_fixed_xi(y, xi_hat, method="ml", min_excesses=min_excesses)
+    else:
+        raise ValueError(f"method must be 'lmom' or 'ml': {method!r}")
+    return {
+        "xi": xi_hat,
+        "sigma": sigma,
+        "n_pixels": int(use.sum()),
+        "at_bound": bool(min(xi_hat - xi_bounds[0], xi_bounds[1] - xi_hat) < 10 * tol),
+    }
+
+
+def season_bootstrap_indices(n_seasons: int, n_boot: int, seed: int = 0) -> np.ndarray:
+    """(n_boot, n_seasons) season indices drawn with replacement."""
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, n_seasons, size=(n_boot, n_seasons))
+
+
+def pooled_top(season_peaks: np.ndarray, idx: np.ndarray, k: int) -> np.ndarray:
+    """
+    K+1 largest peaks of the seasons idx (repeats allowed).
+
+    season_peaks is (n_seasons, m, ...): the m largest independent peaks of
+    each season and pixel (descending, NaN-padded).
+    """
+    sp = np.asarray(season_peaks, dtype=float)
+    pool = sp[np.asarray(idx)].reshape((-1,) + sp.shape[2:])
+    return update_top_k(None, pool, k + 1)
+
+
+def season_peaks_saturated(season_peaks: np.ndarray, u) -> np.ndarray:
+    """
+    True where some season has all its m stored peaks >= u: the pooled top-K
+    may be missing peaks of that season (store more peaks per season).
+    """
+    sp = np.asarray(season_peaks, dtype=float)
+    with np.errstate(invalid="ignore"):
+        return (sp[:, -1] >= np.asarray(u, dtype=float)).any(axis=0)
+
+
+def _gpd_from_seasons(season_peaks, idx, k, xi, sigma_method, min_excesses):
+    top = pooled_top(season_peaks, idx, k)
+    u, exc, n_exc = threshold_excesses(top)
+    sigma = gpd_sigma_fixed_xi(exc, xi, method=sigma_method, min_excesses=min_excesses)
+    return u, sigma, n_exc / float(len(idx))
+
+
+def bootstrap_gpd_levels(
+    season_peaks: np.ndarray,
+    k: int,
+    lam: Sequence[float],
+    xi: float,
+    n_boot: int = 1000,
+    seed: int = 0,
+    quantiles: tuple[float, float] = (0.05, 0.95),
+    sigma_method: str = "ml",
+    min_excesses: int = 20,
+) -> dict[str, np.ndarray]:
+    """
+    Season-bootstrap interval of the rainfall reached lam times per season
+    (GPD with fixed xi; threshold and scale refitted in every replicate).
+
+    The same resampled seasons are used for every pixel, which keeps the
+    spatial and inter-annual dependence. xi is held fixed: its uncertainty is
+    not propagated (it is small for a national xi; see bootstrap_common_xi).
+
+    Returns
+    -------
+    dict
+        "central" (n_lam, ...) from the original seasons, "lo", "hi"
+        (quantiles of the replicates), "saturated" (pixels where m peaks per
+        season may be too few).
+    """
+    sp = np.asarray(season_peaks, dtype=float)
+    n = sp.shape[0]
+    lam_a = np.asarray(lam, dtype=float).reshape((-1,) + (1,) * (sp.ndim - 2))
+
+    def levels(idx):
+        u, s, rate = _gpd_from_seasons(sp, idx, k, xi, sigma_method, min_excesses)
+        return gpd_level(lam_a, u, s, xi, rate).astype(np.float32), u
+
+    central, u0 = levels(np.arange(n))
+    reps = np.stack([levels(i)[0] for i in season_bootstrap_indices(n, n_boot, seed)])
+    with np.errstate(invalid="ignore"):
+        lo, hi = np.nanquantile(reps, quantiles, axis=0)
+    return {"central": central, "lo": lo, "hi": hi, "saturated": season_peaks_saturated(sp, u0)}
+
+
+def bootstrap_common_xi(
+    season_peaks_by_region: dict[str, np.ndarray],
+    k: int,
+    n_boot: int = 1000,
+    seed: int = 0,
+    quantiles: tuple[float, float] = (0.05, 0.95),
+    method: str = "lmom",
+    xi_bounds: tuple[float, float] = (-0.5, 0.5),
+    tol: float = 1e-3,
+    min_excesses: int = 20,
+) -> dict[str, dict[str, float | np.ndarray]]:
+    """
+    Common xi of each region (fit_common_xi) and its season-bootstrap
+    interval, with the same resampled seasons in every region (spec F1,
+    section 5).
+
+    Parameters
+    ----------
+    season_peaks_by_region : dict
+        Region name -> (n_seasons, m, n_pixels) peaks per season (all regions
+        with the same seasons, in the same order).
+
+    Returns
+    -------
+    dict
+        Region -> {"xi", "lo", "hi", "replicates"}.
+    """
+    arrays = {r: np.asarray(a, dtype=float) for r, a in season_peaks_by_region.items()}
+    ns = {a.shape[0] for a in arrays.values()}
+    if len(ns) != 1:
+        raise ValueError("all regions need the same seasons.")
+    n = ns.pop()
+    idx_all = season_bootstrap_indices(n, n_boot, seed)
+
+    def xi_of(a, idx):
+        _, exc, _ = threshold_excesses(pooled_top(a, idx, k))
+        return fit_common_xi(exc, method, xi_bounds, tol, min_excesses)["xi"]
+
+    out = {}
+    for r, a in arrays.items():
+        reps = np.array([xi_of(a, idx) for idx in idx_all])
+        lo, hi = np.quantile(reps, quantiles)
+        out[r] = {"xi": xi_of(a, np.arange(n)), "lo": float(lo), "hi": float(hi), "replicates": reps}
+    return out

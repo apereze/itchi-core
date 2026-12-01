@@ -7,6 +7,35 @@ and this project uses semantic versioning principles while the API is under acti
 
 ---
 
+## [Unreleased] - dev/v1.0
+
+F1 of ITCHI v1.0: rainfall hazard H_P from local exceedance rates
+(`docs/f1_peligro_lluvia.md`).
+
+### Added
+
+- `itchi.rainfall`: one internal scale lambda (events per season) with
+  conversions to R and T (Langbein, 1949); `exceedance_rate` (empirical
+  log-linear curve below the GPD threshold, GPD with a common shape above);
+  `rarity_class` (cuts 10, 3, ln 2, -ln 0.9), `class_position`,
+  `combine_axes` (rules a and b), `hp_from_level` (step and ramp) and
+  `rainfall_hazard` (P6, R24, A72 -> lambda, axes, level, H_P).
+- `itchi.return_periods` (v1.0 section): `count_on_levels`,
+  `default_rate_levels`, `gpd_rate`, `gpd_level`, `threshold_excesses`,
+  `gpd_sigma_fixed_xi` (ML or L-moments), `gpd_loglik`, `fit_common_xi`
+  (regional L-moments by default; joint ML is biased by ~-0.015),
+  season bootstrap (`pooled_top`, `bootstrap_gpd_levels`,
+  `bootstrap_common_xi`).
+- `scripts/periodos_retorno.py`: `level_rate` (events per season on fixed
+  levels, 1-2000 mm) and `season_peaks` (15 largest peaks per season in the
+  Mexico box); options `--sin-niveles`, `--picos-temporada`.
+- `scripts/curvas_lluvia.py`: curves file for H_P, diagnostics of the spec,
+  bootstrap of the cut levels and the Yucatan vs Baja California xi test.
+- `tests/test_rainfall_rp.py`, `tests/test_curvas_lluvia_script.py`, and a
+  v1.0 test in `tests/test_periodos_retorno_script.py`.
+
+---
+
 ## [0.3.0] - 2026-11-18
 
 Development line v0.3 (`docs/plan_v0.3.md`): hazard defined by climatological
