@@ -10,8 +10,8 @@ data/processed/mswep_v3_rainfall_curves_may_nov.nc con lo que necesita itchi.rai
     level_rate             (duration, level, lat, lon)   lambda empírica en niveles fijos, o bien
     node_level, node_rate  (duration, node, lat, lon)    nodos por píxel (percentiles P75-P99) si el
                                                          NetCDF de entrada no tiene level_rate
-    cut_level[_lo,_hi]     (duration, cut, lat_box, lon_box)  lluvia de los cortes lambda = 3, ln 2,
-                                                         0.105 con intervalo bootstrap 5-95 % (si hay
+    cut_level[_lo,_hi]     (duration, cut, lat_box, lon_box)  lluvia de los nodos lambda = 3, ln 2,
+                                                         0.105, 0.041 con intervalo bootstrap 5-95 % (si hay
                                                          season_peaks y --bootstrap > 0)
 
 Además imprime los diagnósticos fijados en la especificación (sección 3.1, 4, 5 y 8) y, si hay
@@ -38,7 +38,7 @@ try:
 except ModuleNotFoundError:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from itchi.rainfall import LAMBDA_T2, LAMBDA_T10, empirical_rate
+from itchi.rainfall import LAMBDA_T2, LAMBDA_T10, LAMBDA_T25, empirical_rate
 from itchi.return_periods import (
     bootstrap_common_xi,
     bootstrap_gpd_levels,
@@ -49,7 +49,7 @@ from itchi.return_periods import (
 )
 
 REPO = Path(__file__).resolve().parents[1]
-GPD_CUTS = (3.0, LAMBDA_T2, LAMBDA_T10)              # cortes 1->2, 2->3, 3->4 (eventos por temporada)
+GPD_CUTS = (3.0, LAMBDA_T2, LAMBDA_T10, LAMBDA_T25)  # nodos P95, T2, T10, T25 (eventos por temporada)
 REGIONES = {"yucatan": ("04", "23", "31"), "baja_california": ("02", "03")}
 
 
@@ -251,7 +251,7 @@ def run(cfg: ConfigCurvas | None = None):
                 for name, key in (("cut_level", "central"), ("cut_level_lo", "lo"), ("cut_level_hi", "hi")):
                     out[name].values[n][:, cells[0], cells[1]] = b[key]
                 cruza = b["lo"][2] <= b["central"][1]
-                print(f"  {d} h: intervalo del corte 3->4 que alcanza el corte 2->3: {np.nanmean(cruza):.1%}; "
+                print(f"  {d} h: intervalo del nodo T10 que alcanza el nodo T2: {np.nanmean(cruza):.1%}; "
                       f"temporadas saturadas (m insuficiente): {b['saturated'].mean():.1%}")
         if cfg.prueba_xi and ent is not None:
             eb = xr.DataArray(ent, coords={"lat": lat, "lon": lon}, dims=("lat", "lon")).sel(

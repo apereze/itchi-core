@@ -12,21 +12,22 @@ import numpy as np
 import pytest
 
 from itchi.rainfall import (
-    HP_LEVELS,
     LAMBDA_T2,
     LAMBDA_T10,
+    LAMBDA_T25,
     RARITY_CUTS,
+    RARITY_NODES,
     R_from_lambda,
     T_from_lambda,
-    class_position,
-    combine_axes,
+    combine_scores,
     empirical_rate,
     exceedance_rate,
-    hp_from_level,
+    hp_from_score,
     lambda_from_R,
     lambda_from_T,
     rainfall_hazard,
     rarity_class,
+    rarity_score,
 )
 from itchi.return_periods import (
     bootstrap_common_xi,
@@ -185,15 +186,20 @@ def test_rarity_class_cuts() -> None:
         rarity_class(1.0, cuts=(3.0, 10.0))
 
 
-def test_class_position_edges() -> None:
-    assert class_position(30.0) == pytest.approx(0.0)
-    assert class_position(math.sqrt(30 * 10)) == pytest.approx(0.5)
-    assert class_position(10.0 * (1 + 1e-9)) == pytest.approx(1.0, abs=1e-6)
-    assert class_position(10.0) == pytest.approx(0.0)
-    assert class_position(0.01) == 0.0 and class_position(np.inf) == 0.0
+def test_rarity_score_nodes_and_limits() -> None:
+    nodes = np.asarray(RARITY_NODES)
+    np.testing.assert_allclose(rarity_score(nodes), np.arange(5), atol=1e-12)
+    assert abs(LAMBDA_T25 - 0.040822) < 1e-6
+    # linear in log(lambda) between nodes
+    assert rarity_score(math.sqrt(10 * 3)) == pytest.approx(0.5)
+    assert rarity_score(np.inf) == 0 and rarity_score(np.nan) == 0 and rarity_score(50.0) == 0
+    assert rarity_score(0.0) == 4 and rarity_score(1e-4) == 4
+    lam = np.geomspace(60, 1e-3, 2000)
+    z = rarity_score(lam)
+    assert np.all(np.diff(z) >= 0) and np.max(np.diff(z)) < 0.02
 
 
-# ------------------------------------------------------------------ 6. matrix
+# ------------------------------------------------------------------ 6. matrix at the nodes
 
 
 MATRIX_A = np.array([
@@ -203,61 +209,62 @@ MATRIX_A = np.array([
     [3, 3, 4, 4, 4],
     [4, 4, 4, 4, 4],
 ])
+CLASS_EDGE_LAMBDA = np.array([30.0, 10.0, 3.0, LAMBDA_T2, LAMBDA_T10])   # common edge of class 0..4
 
 
-def test_combine_axes_rule_a_table() -> None:
-    e1, e2 = np.meshgrid(np.arange(5), np.arange(5), indexing="ij")
-    np.testing.assert_array_equal(combine_axes(e1, e2, "a"), MATRIX_A)
-
-
-def test_combine_axes_rule_b() -> None:
-    for e1, e2 in itertools.product(range(5), repeat=2):
-        expected = min(4, max(e1, e2) + int(e1 >= 3 and e2 >= 3))
-        assert combine_axes(e1, e2, "b") == expected
+@pytest.mark.parametrize("rule", ["a", "b"])
+def test_combined_score_reproduces_level_matrix_at_nodes(rule) -> None:
+    """
+    At the class edges S = level - 1 (level 1, P75-P95, is now the ramp 0 -> 1).
+    Where the matrix saturates (level 4 = T10) S >= 3: the ramp goes on to T25.
+    """
+    for c1, c2 in itertools.product(range(5), repeat=2):
+        if rule == "a":
+            level = MATRIX_A[c1, c2]
+        else:
+            level = min(4, max(c1, c2) + int(c1 >= 3 and c2 >= 3))
+        s = combine_scores(rarity_score(CLASS_EDGE_LAMBDA[c1]), rarity_score(CLASS_EDGE_LAMBDA[c2]), rule)
+        if level < 4:
+            assert s == pytest.approx(max(level - 1, 0)), (c1, c2)
+        else:
+            assert 3.0 - 1e-9 <= s <= 4.0, (c1, c2)
     with pytest.raises(ValueError):
-        combine_axes(1, 1, "c")
+        combine_scores(1, 1, "c")
 
 
 # ------------------------------------------------------------------ 7. H_P
 
 
-def test_hp_step_and_ramp_properties() -> None:
-    lv = np.arange(5)
-    hp = hp_from_level(lv)
-    np.testing.assert_allclose(hp, HP_LEVELS)
-    assert np.all(np.diff(hp) >= 0)
-    for L in range(4):
-        s = L + np.linspace(0, 1 - 1e-9, 200)
-        r = hp_from_level(np.full(s.shape, L), s, mode="ramp")
-        assert r[0] == pytest.approx(HP_LEVELS[L]) and r[-1] == pytest.approx(HP_LEVELS[L + 1], abs=1e-6)
-        assert np.all(np.diff(r) >= 0) and np.max(np.abs(np.diff(r))) < 0.01   # continuous
-        bumped = hp_from_level(np.full(s.shape, L + 1), s, mode="ramp")
-        if L + 1 < 4:
-            np.testing.assert_allclose(bumped, HP_LEVELS[L + 1])
-    assert hp_from_level(4, 4.0, mode="ramp") == 1.0
-
-
-@pytest.mark.parametrize("rule, mode", list(itertools.product("ab", ("step", "ramp"))))
-def test_hp_monotone_in_both_axes(rule, mode) -> None:
-    lam = np.geomspace(60.0, 0.01, 300)                     # common -> rare
+@pytest.mark.parametrize("rule", ["a", "b"])
+def test_hp_continuous_and_monotone_in_both_axes(rule) -> None:
+    lam = np.geomspace(60.0, 0.01, 400)                     # common -> rare
     L1, L2 = np.meshgrid(lam, lam, indexing="ij")
-    e1, e2 = rarity_class(L1), rarity_class(L2)
-    s1 = e1 + class_position(L1, e1)
-    s2 = e2 + class_position(L2, e2)
-    hp = hp_from_level(combine_axes(e1, e2, rule), np.maximum(s1, s2), mode)
-    assert hp.min() >= 0 and hp.max() <= 1
-    assert np.all(np.diff(hp, axis=0) >= -1e-12)
-    assert np.all(np.diff(hp, axis=1) >= -1e-12)
+    hp = hp_from_score(combine_scores(rarity_score(L1), rarity_score(L2), rule))
+    assert hp.min() == 0 and hp.max() == 1
+    for ax in (0, 1):
+        d = np.diff(hp, axis=ax)
+        assert np.all(d >= -1e-12) and np.max(d) < 0.01   # monotone, no jumps
+    # rain alone (antecedent common) reaches the maximum at T25
+    assert hp_from_score(combine_scores(rarity_score(LAMBDA_T25), 0.0, rule)) == 1.0
+
+
+def test_hp_nodes() -> None:
+    s = np.linspace(0, 4, 9)
+    np.testing.assert_allclose(hp_from_score(s), s / 4)
+    nodes = ((0, 0), (1, 0.3), (2, 0.6), (3, 0.8), (4, 1.0))
+    np.testing.assert_allclose(hp_from_score([1, 2.5, 4], nodes), [0.3, 0.7, 1.0])
+    with pytest.raises(ValueError):
+        hp_from_score(1.0, ((0, 0), (0, 1)))
 
 
 def test_rainfall_hazard_end_to_end_shapes_and_nan() -> None:
     c = _curve()[6]
     curves = {d: c for d in (6, 24, 72)}
     p6 = np.array([[0.5, 10.0, 40.0, np.nan]])
-    out = rainfall_hazard(p6, p6, np.full_like(p6, np.nan), curves, mode="ramp")
+    out = rainfall_hazard(p6, p6, np.full_like(p6, np.nan), curves)
     assert out["hp"].shape == p6.shape
-    assert out["e2"].max() == 0                              # missing A72 -> class 0
-    assert out["level"][0, 0] == 0 and out["level"][0, 3] == 0
+    assert out["z_antecedent"].max() == 0                   # missing A72 -> z = 0
+    assert out["hp"][0, 0] == 0 and out["hp"][0, 3] == 0
     assert np.all(np.diff(out["hp"][0, :3]) >= 0)
 
 

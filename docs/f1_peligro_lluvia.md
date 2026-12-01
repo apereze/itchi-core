@@ -4,8 +4,8 @@ Estado: borrador para la rama `dev/v1.0`. Base: `decisiones_F1_periodos_retorno_
 `docs/periodos_retorno.md` y `data/processed/mswep_v3_return_periods_may_nov.nc`. Los puntos marcados **[abierto]**
 se deciden con datos (prueba ordinal, prueba de ξ) antes de etiquetar `1.0.0rc1`.
 
-Revisión del 1 dic 2026 contra el código (marcada con **[rev. 1 dic]**): corte 1 → 2 en λ = 3, estimador
-empírico en niveles fijos, ξ común por L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
+Revisión del 1 dic 2026 contra el código (marcada con **[rev. 1 dic]**): H_P continua (rampa en dos dimensiones,
+saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, ξ común por L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
 para el bootstrap. Implementación: `itchi.rainfall`, `itchi.return_periods` (sección v1.0),
 `scripts/periodos_retorno.py` (variables nuevas) y `scripts/curvas_lluvia.py`.
 
@@ -27,7 +27,7 @@ salida de F1 es H_P ∈ [0, 1] por celda (0.1°) y por paso de 6 h. La combinaci
 | A72(t) | (t − 78 h, t − 6 h] | 72 h |
 
 En modo pronosticado, cada ventana mezcla MSWEP hasta t0 y el modelo después de t0 (como en el notebook 16).
-A72 faltante (primeras 78 h de la temporada o de la lectura) da clase 0 en el eje 2.
+A72 faltante (primeras 78 h de la temporada o de la lectura) da z = 0 en el eje 2.
 
 **[abierto, pendiente 1]** R24 y A72 comparten (t − 24 h, t − 6 h]. Si con el catálogo de F2 la fracción de +1 con lluvia
 baja antes de t − 24 h es grande, A72 pasa a (t − 96 h, t − 24 h]. `rainfall_hazard` recibe A72 ya calculada,
@@ -89,9 +89,10 @@ nodos de percentil), y con `--bootstrap N` los cortes con su intervalo.
 **Por verificar:** `ncdump -h data/processed/mswep_v3_return_periods_may_nov.nc`. Si no tiene `peaks`, hay que
 correr `periodos_retorno.py` de nuevo (de todos modos hace falta para `level_rate` y `season_peaks`).
 
-## 4. Clases por eje **[rev. 1 dic]**
+## 4. Cortes de rareza **[rev. 1 dic]**
 
-Mismos cortes en los dos ejes, en λ (eventos por temporada):
+Los cortes de la decisión, en λ (eventos por temporada). En H_P son nodos de la rampa (sección 6); como clases
+discretas solo se usan en diagnósticos y tablas del catálogo (`rarity_class`):
 
 | Clase | Definición original | Corte en λ | Corte en R (años) |
 |---|---|---|---|
@@ -104,10 +105,6 @@ Mismos cortes en los dos ejes, en λ (eventos por temporada):
 El corte 1 → 2 es λ = 3 (R = 1/3, «tres eventos por temporada»), no 3.03 (1/0.33 por redondeo). Con λ = 3 el corte
 coincide con u, así que la lluvia del corte es u y sale de la GPD; con 3.03 quedaría 1 % por debajo de u, en la zona
 empírica, y el bootstrap de la GPD no lo daría.
-
-- Eje 1 (lluvia reciente) = clase de min(λ_6(P6), λ_24(R24)).
-- Eje 2 (lluvia antecedente) = clase de λ_72(A72).
-- Lluvia por debajo del umbral húmedo (1 mm por ventana), λ faltante o parámetros faltantes: clase 0.
 
 Comprobación cruzada con los percentiles de v0.3 (medianas en México, 6 h): λ = 10 ≈ P75 y λ = 3 ≈ P95.
 `curvas_lluvia.py` imprime la mediana de λ en P75 y P95 y de la lluvia de los cortes 0 → 1 y 1 → 2; si la del corte
@@ -133,41 +130,63 @@ Comprobación cruzada con los percentiles de v0.3 (medianas en México, 6 h): λ
 5. Criterio fijado: si los intervalos no se traslapan en alguna duración, ξ regional y hay que regionalizar todo
    México (fuera del alcance de v1.0; se documenta y v1.0 sale con ξ común y la advertencia); si se traslapan, ξ común.
 
-## 6. Combinación de los ejes
+## 6. Combinación de los ejes: rampa continua **[rev. 1 dic]**
 
-Nivel L ∈ {0, …, 4}:
+ITCHI se conserva como valor continuo en [0, 1]; el número de niveles (3, 4 o 5) se decide después cortando ITCHI,
+no en la lluvia. Por eso la matriz de niveles de la decisión se convierte en una rampa en dos dimensiones: los cortes
+de rareza son nodos, no clases.
 
-- **Opción a (por omisión):** L = min(4, max(e1, e2) + [e1 ≥ 2 y e2 ≥ 2]).
-- **Opción b:** L = min(4, max(e1, e2) + [e1 ≥ 3 y e2 ≥ 3]).
+**Rareza por eje, z ∈ [0, 4]**, lineal en log λ entre los nodos:
 
-Parámetro `rule="a" | "b"`; la prueba ordinal con declaratorias decide **[abierto, pendiente 2]**.
+| λ (eventos por temporada) | 10 (~P75) | 3 (~P95) | ln 2 (T 2) | 0.105 (T 10) | 0.041 (T 25) |
+|---|---|---|---|---|---|
+| z | 0 | 1 | 2 | 3 | 4 |
 
-## 7. Del nivel a H_P **[abierto, pendiente 4]**
+Lluvia más común que P75, faltante o < 1 mm: z = 0. Más rara que T 25: z = 4 (saturación, coherente con lo visto en
+R2–R4; T 25 ya es extrapolación con el ξ común, sección 5).
 
-Dos variantes, las dos implementadas y elegibles por parámetro (`mode`):
+- Eje 1 (lluvia reciente): z1 = máx(z(λ_6(P6)), z(λ_24(R24))).
+- Eje 2 (lluvia antecedente): z2 = z(λ_72(A72)).
 
-- **(i) Escalones:** H_P = h[L] con h = (0, 0.2, 0.4, 0.7, 1.0).
-- **(ii) Rampa en log λ:** cada eje tiene una puntuación continua s = clase + posición de log λ dentro de la clase
-  (0 en el borde común, 1 en el raro). Sin +1, H_P = h[L] + (h[L + 1] − h[L]) · (max(s1, s2) − L). Si L se alcanzó por
-  el +1, H_P = h[L] (sin rampa), para no premiar dos veces la misma lluvia. L = 4 → 1. H_P es monótona no
-  decreciente en las dos lluvias con las dos reglas (prueba unitaria).
+**Puntuación combinada:** S = mín(4, máx(z1, z2) + clip(mín(z1, z2) − s0, 0, 1)).
 
-**[rev. 1 dic, abierto]** La clase 0 no tiene borde común: el código usa λ = 30 (`lam_floor`), así que en modo
-rampa la lluvia por debajo de ~P75 da H_P entre 0 y 0.2. Si «nivel 0 = lluvia común» debe ser H_P = 0, la clase 0
-se deja plana en `hp_from_level` (cambio menor). Decidir antes de la prueba
-ordinal.
+- **Opción a (por omisión), s0 = 0:** el +1 entra de forma continua mientras el eje más débil pasa de P75 a P95.
+- **Opción b, s0 = 1:** entra mientras el eje más débil pasa de P95 a T 2.
 
-Criterio de elección, fijado antes de correr: se prefiere (ii) salvo que, en los 7 casos, cambie la clase SIAT de más
-del 10 % de los municipios con clase ≥ 3 respecto a (i) sin mejorar la prueba ordinal; en ese caso, (i) por
-simplicidad. Los valores de h se fijan con la prueba ordinal, no se ajustan después por caso.
+En los nodos, S = nivel − 1 de la matriz de la decisión (el nivel 1, P75–P95, es ahora la subida 0 → 1); donde la
+matriz se saturaba en el nivel 4 (T 10), S ≥ 3 y sigue hasta T 25. Entre nodos, S es continua y no decreciente en las
+dos lluvias (pruebas 6 y 7). Parámetro `rule="a" | "b"`; la prueba ordinal con declaratorias decide
+**[abierto, pendiente 2]**.
+
+## 7. De la puntuación a H_P **[rev. 1 dic]**
+
+Por omisión, H_P = S / 4. Con la opción a, en los nodos:
+
+| Reciente ↓ / A72 → | ≤ P75 | P95 | T 2 | T 10 | T 25 |
+|---|---|---|---|---|---|
+| ≤ P75 | 0 | 0.25 | 0.50 | 0.75 | 1 |
+| P95 | 0.25 | 0.50 | 0.75 | 1 | 1 |
+| T 2 | 0.50 | 0.75 | 0.75 | 1 | 1 |
+| T 10 | 0.75 | 1 | 1 | 1 | 1 |
+| T 25 | 1 | 1 | 1 | 1 | 1 |
+
+La lluvia sola puede llevar H_P a 1, sea cual sea el viento: con la unión ITCHI = 1 − (1 − H_P)(1 − H_W), una
+depresión o tormenta tropical con lluvia de T 25 tiene ITCHI = 1. Es deliberado: el índice no es una extensión de
+Saffir-Simpson y debe dar peso a sistemas débiles muy lluviosos.
+
+`hp_nodes` permite una relación no lineal (nodos (S, H_P)) si la prueba ordinal o la comparación con el viento lo
+piden; los nodos se fijan antes de ver la prueba, no por caso. **[abierto, pendiente 4]**
+
+Se retiran los modos de escalones y de rampa por nivel de la versión anterior de esta sección: daban saltos (el +1
+aparecía de golpe) y ataban H_P a clases que ya no se usan.
 
 ## 8. Incertidumbre **[rev. 1 dic]**
 
 Bootstrap de temporadas completas (con reemplazo, 1000 réplicas, mismas temporadas para todas las celdas), sobre
 `season_peaks`. En cada réplica se recalculan u, λ_u y σ con ξ fijo (la incertidumbre de ξ nacional no se propaga).
-Se guarda el intervalo 5–95 % de la lluvia de los cortes λ = 3, ln 2 y 0.105 por celda y duración como diagnóstico;
-H_P operativo usa el ajuste central. Se reporta la fracción de celdas cuyo límite inferior del corte 3 → 4 alcanza
-el valor central del corte 2 → 3 (clases no distinguibles) y la fracción de celdas «saturadas» (alguna temporada con
+Se guarda el intervalo 5–95 % de la lluvia de los nodos λ = 3, ln 2, 0.105 y 0.041 (T 25) por celda y duración como diagnóstico;
+H_P operativo usa el ajuste central. Se reporta la fracción de celdas cuyo límite inferior del nodo T 10 alcanza
+el valor central del nodo T 2 (nodos no distinguibles) y la fracción de celdas «saturadas» (alguna temporada con
 sus m picos todos ≥ u; subir m).
 
 Cobertura medida en el sintético (150 celdas, GPD conocida, 300 réplicas): 0.83, 0.83 y 0.88 para λ = 3, ln 2 y
@@ -176,15 +195,17 @@ Cobertura medida en el sintético (150 celdas, GPD conocida, 300 réplicas): 0.8
 ## 9. Interfaz
 
 ```python
-from itchi.rainfall import rainfall_hazard, exceedance_rate, rarity_class, combine_axes, hp_from_level
+from itchi.rainfall import rainfall_hazard, exceedance_rate, rarity_score, combine_scores, hp_from_score
 
 curves = xr.open_dataset("data/processed/mswep_v3_rainfall_curves_may_nov.nc")   # misma malla que la lluvia
 lam = exceedance_rate(x, 6, curves)                    # λ por celda; x en mm
-cls = rarity_class(lam)                                # cortes (10, 3, ln 2, −ln 0.9)
-lvl = combine_axes(e1, e2, rule="a")
-hp  = hp_from_level(lvl, score, mode="ramp")           # score = max(s1, s2)
-out = rainfall_hazard(p6, r24, a72, curves, rule="a", mode="step")   # lam6, lam24, lam72, e1, e2, level, hp
+z   = rarity_score(lam)                                # nodos (10, 3, ln 2, −ln 0.9, −ln 0.96)
+S   = combine_scores(z1, z2, rule="a")
+hp  = hp_from_score(S)                                 # S / 4, o hp_nodes
+out = rainfall_hazard(p6, r24, a72, curves, rule="a")  # lam6, lam24, lam72, z_recent, z_antecedent, score, hp
 ```
+
+`rarity_class` (cortes 10, 3, ln 2, −ln 0.9) se conserva solo para diagnósticos y tablas del catálogo.
 
 ## 10. Pruebas unitarias (`tests/test_rainfall_rp.py`)
 
@@ -193,9 +214,11 @@ out = rainfall_hazard(p6, r24, a72, curves, rule="a", mode="step")   # lam6, lam
 2. GPD → exponencial: ξ = 1e-8 (rama exponencial, 1e-6) y ξ = 2e-6 (rama general, 1e-4).
 3. λ monótona no creciente en x, incluido el empalme en u.
 4. Continuidad en u exacta; ajuste en u sobre datos sintéticos GPD (P95 < 0.15).
-5. Clases: valores justo por encima y por debajo de cada corte; lluvia < 1 mm → clase 0.
-6. Matriz: las 25 combinaciones para la opción a; la regla para b.
-7. H_P en [0, 1], monótona en L y en las dos lluvias (a/b × escalones/rampa); rampa continua dentro de cada nivel.
+5. Clases (diagnóstico): valores justo por encima y por debajo de cada corte; lluvia < 1 mm → clase 0. Rareza z:
+   z = k en el nodo k, lineal en log λ, saturada en 0 y 4.
+6. Matriz: en los bordes de clase, S = nivel − 1 en las 25 combinaciones (opciones a y b); S ≥ 3 donde la matriz se
+   saturaba.
+7. H_P en [0, 1], continua y no decreciente en las dos lluvias (a y b); la lluvia sola llega a 1 en T 25.
 8. Regresión: ITCHI = 1 − (1 − H_P)(1 − H_W) con error < 1e-6 (requiere xarray).
 9. Sintético de extremo a extremo: cobertura del intervalo bootstrap del 90 % sobre los cortes verdaderos entre 0.75
    y 0.98 en 150 celdas.
@@ -206,12 +229,12 @@ fuerza bruta.
 
 ## 11. Validación (fijada antes de correr)
 
-- 7 casos recalculados con v1.0 contra v0.3.0: número de municipios por clase SIAT y mapas de diferencia.
-- Prueba ordinal con declaratorias (opciones a/b × escalones/rampa): asociación ordinal entre clase municipal máxima
+- 7 casos recalculados con v1.0 contra v0.3.0: distribución de ITCHI municipal y mapas de diferencia.
+- Prueba ordinal con declaratorias (opciones a/b): asociación ordinal entre ITCHI (o H_P) municipal máximo
   y declaratoria (ninguna / emergencia / desastre). La métrica concreta se fija en el plan del viernes 4, antes de
   ver resultados.
-- Diagnóstico: fracción de municipios en nivel ≥ 3 por temporada en la climatología 2000–2024; un índice que pone a
-  la mitad del país en nivel ≥ 3 cada temporada no discrimina.
+- Diagnóstico: fracción de municipios con H_P alto (por ejemplo ≥ 0.5, un eje en T 2) por temporada en la
+  climatología 2000–2024; un índice que pone a la mitad del país en ese rango cada temporada no discrimina.
 
 ## Orden de ejecución
 

@@ -17,9 +17,11 @@ F1 of ITCHI v1.0: rainfall hazard H_P from local exceedance rates
 - `itchi.rainfall`: one internal scale lambda (events per season) with
   conversions to R and T (Langbein, 1949); `exceedance_rate` (empirical
   log-linear curve below the GPD threshold, GPD with a common shape above);
-  `rarity_class` (cuts 10, 3, ln 2, -ln 0.9), `class_position`,
-  `combine_axes` (rules a and b), `hp_from_level` (step and ramp) and
-  `rainfall_hazard` (P6, R24, A72 -> lambda, axes, level, H_P).
+  continuous H_P: `rarity_score` (linear in log lambda between the nodes
+  P75, P95, T2, T10, T25), `combine_scores` (max of the axes plus a
+  continuous +1, rules a and b), `hp_from_score` (S / 4 or nodes) and
+  `rainfall_hazard` (P6, R24, A72 -> lambda, z, score, H_P);
+  `rarity_class` kept for diagnostics.
 - `itchi.return_periods` (v1.0 section): `count_on_levels`,
   `default_rate_levels`, `gpd_rate`, `gpd_level`, `threshold_excesses`,
   `gpd_sigma_fixed_xi` (ML or L-moments), `gpd_loglik`, `fit_common_xi`

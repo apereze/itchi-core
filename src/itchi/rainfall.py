@@ -21,18 +21,26 @@ Estimator of lambda(x) per pixel:
 - x >= u: GPD with the duration's common shape xi,
   lambda(x) = lambda_u [1 + xi (x - u) / sigma]^(-1/xi).
 
-Classes per axis (same cuts in both, events per season):
+H_P is continuous. The rarity cuts are nodes of a ramp, not classes:
 
-    class 0: lambda > 10        (R < 0.1 years, below ~P75 of 6 h)
-    class 1: 3 < lambda <= 10   (R 0.1-0.33 years)
-    class 2: ln 2 < lambda <= 3 (R 0.33 years to T 2 years, from ~P95)
-    class 3: 0.105 < lambda <= ln 2   (T 2-10 years)
-    class 4: lambda <= 0.105    (T >= 10 years)
+    rarity score z per axis, linear in log(lambda) between the nodes
+        lambda = 10 (~P75 of 6 h)  -> z = 0   (common rain below: z = 0)
+        lambda = 3  (~P95, R 1/3)  -> z = 1
+        lambda = ln 2  (T 2 years) -> z = 2
+        lambda = 0.105 (T 10)      -> z = 3
+        lambda = 0.041 (T 25)      -> z = 4   (saturation)
 
-Axis 1 (recent rain) uses min(lambda_6(P6), lambda_24(R24)); axis 2
-(antecedent rain) uses lambda_72(A72). Level L = min(4, max(e1, e2) + bump),
-with bump = 1 if both axes are >= 2 (rule "a") or >= 3 (rule "b"). H_P is
-either a step function of L or a ramp in log(lambda) inside the level.
+Axis 1 (recent rain) z1 = max(z(lambda_6(P6)), z(lambda_24(R24))); axis 2
+(antecedent rain) z2 = z(lambda_72(A72)). Combined score
+
+    S = min(4, max(z1, z2) + clip(min(z1, z2) - s0, 0, 1)),
+
+with s0 = 0 (rule "a": the +1 enters while the weaker axis goes from P75 to
+P95) or s0 = 1 (rule "b": from P95 to T 2). At the nodes S reproduces the
+level matrix of the F1 decisions (level - 1); between them it is continuous
+and non-decreasing in both rainfalls. H_P = S / 4 by default, or a
+piecewise-linear function of S (hp_nodes). Rain alone can take H_P to 1,
+whatever the wind: the union with H_W keeps that.
 
 Pure NumPy, like itchi.return_periods; xarray inputs are accepted and the
 outputs of rainfall_hazard keep the coordinates of p6. Curves and rainfall
@@ -60,12 +68,11 @@ from itchi.return_periods import gpd_rate
 
 LAMBDA_T2: float = math.log(2.0)          # T = 2 years  -> R = 1.443 years
 LAMBDA_T10: float = -math.log(0.9)        # T = 10 years -> R = 9.491 years
-RARITY_CUTS: tuple[float, ...] = (10.0, 3.0, LAMBDA_T2, LAMBDA_T10)
-HP_LEVELS: tuple[float, ...] = (0.0, 0.2, 0.4, 0.7, 1.0)
+LAMBDA_T25: float = -math.log(1.0 - 1.0 / 25.0)   # T = 25 years -> 0.0408
+RARITY_NODES: tuple[float, ...] = (10.0, 3.0, LAMBDA_T2, LAMBDA_T10, LAMBDA_T25)
+RARITY_CUTS: tuple[float, ...] = RARITY_NODES[:4]   # discrete classes (catalog diagnostics)
 WET_MM: float = 1.0
-LAMBDA_FLOOR: float = 30.0                # upper rate of class 0 for the ramp
-MAX_LEVEL: int = 4
-BUMP_FROM: dict[str, int] = {"a": 2, "b": 3}
+BUMP_START: dict[str, float] = {"a": 0.0, "b": 1.0}
 
 
 # ============================================================
@@ -236,7 +243,7 @@ def exceedance_rate(x, duration_h: int, curves: Any, wet: float = WET_MM) -> np.
 
 
 # ============================================================
-# Classes, levels and H_P
+# Rarity score and H_P
 # ============================================================
 
 
@@ -249,8 +256,9 @@ def _check_cuts(cuts: Sequence[float]) -> np.ndarray:
 
 def rarity_class(lam, cuts: Sequence[float] = RARITY_CUTS) -> np.ndarray:
     """
-    Class 0..len(cuts): number of cuts with lambda <= cut. NaN and inf
-    (missing or common rain) -> class 0.
+    Discrete class 0..len(cuts): number of cuts with lambda <= cut. NaN and
+    inf (missing or common rain) -> class 0. Not used by H_P (continuous);
+    kept for catalog diagnostics and tables.
     """
     c = _check_cuts(cuts)
     lam = np.asarray(lam, dtype=float)
@@ -261,76 +269,47 @@ def rarity_class(lam, cuts: Sequence[float] = RARITY_CUTS) -> np.ndarray:
     return out
 
 
-def class_position(lam, cls=None, cuts: Sequence[float] = RARITY_CUTS,
-                   lam_floor: float = LAMBDA_FLOOR) -> np.ndarray:
+def rarity_score(lam, nodes: Sequence[float] = RARITY_NODES) -> np.ndarray:
     """
-    Position of log(lambda) inside its class, in [0, 1): 0 at the common edge
-    (class 0: lam_floor), 1 at the rare edge. Last class -> 0; NaN or inf -> 0.
+    Continuous rarity z in [0, len(nodes) - 1], linear in log(lambda) between
+    the nodes (z = k at nodes[k]). More common than the first node, NaN or
+    inf -> 0; rarer than the last node -> len(nodes) - 1.
     """
-    c = _check_cuts(cuts)
-    if lam_floor <= c[0]:
-        raise ValueError("lam_floor must be above the first cut.")
+    c = _check_cuts(nodes)
     lam = np.asarray(lam, dtype=float)
-    cls = rarity_class(lam, c) if cls is None else np.asarray(cls)
-    upper = np.concatenate([[lam_floor], c])          # common edge of each class
-    lower = np.concatenate([c, [np.nan]])             # rare edge
-    k = np.clip(cls, 0, c.size).astype(int)
-    b_hi, b_lo = np.log(upper[k]), np.log(lower[k])
-    with np.errstate(invalid="ignore", divide="ignore"):
-        f = (b_hi - np.log(lam)) / (b_hi - b_lo)
-    f = np.clip(np.where(np.isfinite(f), f, 0.0), 0.0, 1.0 - 1e-12)
-    return np.where(k >= c.size, 0.0, f)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        q = -np.log(lam)                                   # increases with rarity
+    z = np.interp(np.where(np.isnan(q), -np.inf, q), -np.log(c), np.arange(c.size, dtype=float))
+    return np.where(np.isfinite(lam) | (lam == 0), z, 0.0)
 
 
-def combine_axes(e1, e2, rule: str = "a", max_level: int = MAX_LEVEL) -> np.ndarray:
+def combine_scores(z1, z2, rule: str = "a", z_max: float = len(RARITY_NODES) - 1) -> np.ndarray:
     """
-    L = min(max_level, max(e1, e2) + bump), bump = 1 if both axes are >= 2
-    (rule "a") or >= 3 (rule "b").
+    S = min(z_max, max(z1, z2) + clip(min(z1, z2) - s0, 0, 1)), s0 = 0 for
+    rule "a" and 1 for rule "b": the +1 of the level matrix, entered
+    continuously by the weaker axis. Continuous and non-decreasing in both.
     """
-    if rule not in BUMP_FROM:
-        raise ValueError(f"rule must be one of {sorted(BUMP_FROM)}: {rule!r}")
-    e1, e2 = np.asarray(e1), np.asarray(e2)
-    th = BUMP_FROM[rule]
-    bump = ((e1 >= th) & (e2 >= th)).astype(np.int8)
-    return np.minimum(max_level, np.maximum(e1, e2) + bump).astype(np.int8)
+    if rule not in BUMP_START:
+        raise ValueError(f"rule must be one of {sorted(BUMP_START)}: {rule!r}")
+    z1, z2 = np.asarray(z1, dtype=float), np.asarray(z2, dtype=float)
+    bump = np.clip(np.minimum(z1, z2) - BUMP_START[rule], 0.0, 1.0)
+    return np.minimum(z_max, np.maximum(z1, z2) + bump)
 
 
-def hp_from_level(level, score=None, mode: str = "step",
-                  h: Sequence[float] = HP_LEVELS) -> np.ndarray:
+def hp_from_score(score, hp_nodes: Sequence[tuple[float, float]] | None = None,
+                  z_max: float = len(RARITY_NODES) - 1) -> np.ndarray:
     """
-    H_P from the level L.
-
-    Parameters
-    ----------
-    level : array_like
-        Level L (0..len(h) - 1).
-    score : array_like, optional
-        max over axes of class + class_position (needed for mode "ramp").
-    mode : {"step", "ramp"}
-        "step": H_P = h[L]. "ramp": inside L, H_P goes linearly from h[L] to
-        h[L + 1] with the position of the axis that sets the maximum; if L
-        was reached by the bump (L > floor(score)) H_P = h[L], so the same
-        rain is not counted twice; the top level gives h[-1].
-    h : sequence of float
-        Non-decreasing values in [0, 1].
+    H_P from the combined score S: S / z_max by default, or linear
+    interpolation through hp_nodes ((S_k, H_k), increasing in both, from
+    (0, 0) to (z_max, 1)) to anchor rarity against the wind scale.
     """
-    h = np.asarray(h, dtype=float)
-    if np.any(np.diff(h) < 0) or h.min() < 0 or h.max() > 1:
-        raise ValueError("h must be non-decreasing in [0, 1].")
-    top = h.size - 1
-    level = np.clip(np.asarray(level).astype(int), 0, top)
-    base = h[level]
-    if mode == "step":
-        return base
-    if mode != "ramp":
-        raise ValueError(f"mode must be 'step' or 'ramp': {mode!r}")
-    if score is None:
-        raise ValueError("mode 'ramp' needs score.")
     score = np.asarray(score, dtype=float)
-    frac = np.clip(score - level, 0.0, 1.0)
-    frac = np.where(np.floor(score) < level, 0.0, frac)        # bumped
-    nxt = h[np.minimum(level + 1, top)]
-    return np.where(level >= top, h[top], base + frac * (nxt - base))
+    if hp_nodes is None:
+        return np.clip(score / z_max, 0.0, 1.0)
+    sk, hk = (np.asarray(v, dtype=float) for v in zip(*hp_nodes, strict=True))
+    if np.any(np.diff(sk) <= 0) or np.any(np.diff(hk) < 0) or hk.min() < 0 or hk.max() > 1:
+        raise ValueError("hp_nodes must increase in S and be non-decreasing in [0, 1].")
+    return np.interp(score, sk, hk)
 
 
 def _like(template: Any, values: np.ndarray, name: str):
@@ -346,14 +325,12 @@ def rainfall_hazard(
     a72,
     curves: Any,
     rule: str = "a",
-    mode: str = "step",
-    cuts: Sequence[float] = RARITY_CUTS,
-    h: Sequence[float] = HP_LEVELS,
+    nodes: Sequence[float] = RARITY_NODES,
+    hp_nodes: Sequence[tuple[float, float]] | None = None,
     wet: float = WET_MM,
-    lam_floor: float = LAMBDA_FLOOR,
 ) -> dict[str, Any]:
     """
-    H_P of ITCHI v1.0 at each pixel and time.
+    Continuous H_P of ITCHI v1.0 at each pixel and time.
 
     Parameters
     ----------
@@ -364,29 +341,27 @@ def rainfall_hazard(
     curves : mapping or xarray.Dataset
         See curve_for_duration.
     rule : {"a", "b"}
-        Bump rule of combine_axes.
-    mode : {"step", "ramp"}
-        See hp_from_level.
+        Entry of the +1 (combine_scores).
+    nodes : sequence of float
+        Rarity nodes (events per season), decreasing; default P75, P95, T2,
+        T10, T25.
+    hp_nodes : sequence of (S, H) or None
+        See hp_from_score.
 
     Returns
     -------
     dict
-        lam6, lam24, lam72, e1 (recent axis), e2 (antecedent axis), level, hp.
-        NaN rainfall gives class 0 on that axis (e.g. the first 78 h of a
-        season for A72).
+        lam6, lam24, lam72, z_recent, z_antecedent, score, hp. NaN rainfall
+        gives z = 0 on that axis (e.g. the first 78 h of a season for A72).
     """
-    if len(h) != len(cuts) + 1:
-        raise ValueError("h needs one value per level (len(cuts) + 1).")
+    z_max = float(len(nodes) - 1)
     lam6 = exceedance_rate(p6, 6, curves, wet)
     lam24 = exceedance_rate(r24, 24, curves, wet)
     lam72 = exceedance_rate(a72, 72, curves, wet)
-    lam_recent = np.fmin(lam6, lam24)                          # the rarer of the two
-    e1 = rarity_class(lam_recent, cuts)
-    e2 = rarity_class(lam72, cuts)
-    s1 = e1 + class_position(lam_recent, e1, cuts, lam_floor)
-    s2 = e2 + class_position(lam72, e2, cuts, lam_floor)
-    level = combine_axes(e1, e2, rule, max_level=len(cuts))
-    hp = hp_from_level(level, np.maximum(s1, s2), mode, h)
-    out = {"lam6": lam6, "lam24": lam24, "lam72": lam72, "e1": e1, "e2": e2,
-           "level": level, "hp": hp}
+    z1 = np.maximum(rarity_score(lam6, nodes), rarity_score(lam24, nodes))
+    z2 = rarity_score(lam72, nodes)
+    score = combine_scores(z1, z2, rule, z_max)
+    hp = hp_from_score(score, hp_nodes, z_max)
+    out = {"lam6": lam6, "lam24": lam24, "lam72": lam72, "z_recent": z1,
+           "z_antecedent": z2, "score": score, "hp": hp}
     return {k: _like(p6, np.asarray(v), k) for k, v in out.items()}
