@@ -177,7 +177,7 @@ def serie_deslizamiento(ax1, ax2, C: dict, antes_h: float = 120.0, despues_h: fl
         hp = municipal_values(ds["H_P_cont"].sel(exp=e).values, C["pix"], [cve])[0]
         ax2.step(t_all, hp, where="pre", lw=1.4, label=f"$H_P$ {e}", **kw)
         it = cv.municipal_event(C).sel(exp=e, mun=cve)
-        ax1.plot(pd.DatetimeIndex(it["time"].values), it.values, "o-", ms=3, lw=1.6, label=f"ITCHI {e}", **kw)
+        ax1.plot(pd.DatetimeIndex(it["time"].values), it.values, marker="o", ms=3, lw=1.6, label=f"ITCHI {e}", **kw)
     for ax in (ax1, ax2):
         ax.axvspan(te - dh, te + dh, color="0.85", zorder=0)
         ax.axvline(te, color="k", lw=1.0)
