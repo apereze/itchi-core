@@ -62,6 +62,14 @@ def resumen_caso(C: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
             fila[f"mun_itchi_ge_{u:g}"] = int((g["ITCHI"] >= u - 1e-9).sum())
         filas.append(fila)
     res = pd.DataFrame(filas)
+    ds = C["ds"]
+    res["extension"] = int(ds.attrs.get("ext_applies", 0))
+    if res["extension"].iloc[0]:
+        stat = ds.attrs.get("municipal_stat", "max")
+        for e in res["exp"]:
+            ext = cv.municipal_values(ds["ITCHI_ext"].sel(exp=e).values, C["pix"], C["codes"], stat).max(axis=1)
+            base = campos["ITCHI"].sel(exp=e).values
+            res.loc[res["exp"] == e, "mun_ext_nuevos_ge_0.5"] = int(((ext >= 0.5) & (base < 0.5)).sum())
     w = mun.pivot_table(index="cvegeo", columns="exp", values="ITCHI")
     if {"v03", "v10"} <= set(w.columns):
         d = w["v10"] - w["v03"]

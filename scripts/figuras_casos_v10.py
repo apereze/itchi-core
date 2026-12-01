@@ -8,7 +8,8 @@ outputs/figures/casos/v10/:
                              con la trayectoria y los municipios con declaratoria
     mosaico_diferencia.png   diferencia municipal de los 7 casos
     mosaico_v10.png          ITCHI municipal v1.0 de los 7 casos
-    deslizamientos.png       H_P (6 h) e ITCHI del municipio de cada deslizamiento, v0.3 y v1.0
+    deslizamientos.png       H_P (6 h) e ITCHI del municipio de cada deslizamiento, v0.3 y v1.0,
+                             con la extensión de 72 h después de la última posición (v1.0)
 
 ITCHI se dibuja como valor continuo en [0, 1] (sin clases SIAT).
 
@@ -178,6 +179,14 @@ def serie_deslizamiento(ax1, ax2, C: dict, antes_h: float = 120.0, despues_h: fl
         ax2.step(t_all, hp, where="pre", lw=1.4, label=f"$H_P$ {e}", **kw)
         it = cv.municipal_event(C).sel(exp=e, mun=cve)
         ax1.plot(pd.DatetimeIndex(it["time"].values), it.values, marker="o", ms=3, lw=1.6, label=f"ITCHI {e}", **kw)
+    if ds.attrs.get("ext_applies", 0):
+        t_last = pd.DatetimeIndex(ds["time"].values).max()
+        for campo, kw, nombre in (("ITCHI_ext", dict(color="C3", lw=2.2, alpha=0.6), "con peso"),
+                                  ("ITCHI_ext_flat", dict(color="C3", lw=1.0, ls=":"), "sin peso")):
+            se = cv.municipal_series(C, campo, "v10", cve)
+            se = se[se.index > t_last]
+            ax1.step(se.index, se.values, where="pre", label=f"ITCHI v10 extendido ({nombre})", **kw)
+        ax1.axvline(t_last, color="C3", lw=0.8, ls="--")
     for ax in (ax1, ax2):
         ax.axvspan(te - dh, te + dh, color="0.85", zorder=0)
         ax.axvline(te, color="k", lw=1.0)

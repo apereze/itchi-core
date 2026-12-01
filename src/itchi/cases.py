@@ -14,7 +14,10 @@ For a tropical cyclone of the catalogue (CASES) it
    and the continuous H_P at every 6-h time (compute_case_fields); v1.0
    experiments get H_P from itchi.rainfall.rainfall_hazard;
 5. aggregates by municipality (itchi.municipal) and summarises: classes,
-   ordinal check against the declaratorias, lead time before an event.
+   ordinal check against the declaratorias, lead time before an event;
+6. after the last position of a cyclone that dissipates over or near Mexico,
+   extends ITCHI for 72 h with the rain alone inside the footprint of its
+   last 24 h (post_track_extension; fields ITCHI_ext and ITCHI_ext_flat).
 
 Results are cached as NetCDF in CaseConfig.cache_dir (load_or_compute).
 """
@@ -144,6 +147,10 @@ class CaseConfig:
     hp_pad_before_h: int = 48
     hp_pad_after_h: int = 72
     municipal_stat: str = "max"            # "max" | "mean" | "p90"
+    # Extensión después de la última posición (ciclón que se disipa sobre México o cerca)
+    ext_hours: float = 72.0                # duración (h): la memoria del eje A72
+    ext_footprint_h: float = 24.0          # huella: regiones de las posiciones de las últimas 24 h
+    ext_max_dist_km: float = 200.0         # último registro de la trayectoria a <= 200 km de tierra
 
 
 def experiment_settings(cfg: CaseConfig | None = None) -> dict[str, dict]:
@@ -482,8 +489,76 @@ def load_or_compute(case: str, cfg: CaseConfig | None = None, force: bool = Fals
 
     if not (np.allclose(ds["lat"].values, lat) and np.allclose(ds["lon"].values, lon)):
         warnings.warn("la malla del caché no coincide con la de los municipios; usa force=True", stacklevel=2)
+    land = land_mask(pix, (lat.size, lon.size))
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    ends = ends_near_land(track_all, lat2d[land], lon2d[land], cfg.ext_max_dist_km)
+    ds = add_post_track_extension(ds, ends, cfg.ext_hours, cfg.ext_footprint_h)
+    if verbose and ends:
+        print(f"  {case}: se disipa sobre México o cerca; ITCHI_ext {cfg.ext_hours:.0f} h después de la última posición")
     return dict(case=case, ds=ds, track=track_all, gdf=gdf, pix=pix, codes=codes,
                 land=land_mask(pix, (lat.size, lon.size)))
+
+
+def ends_near_land(track_all: pd.DataFrame, land_lat: np.ndarray, land_lon: np.ndarray,
+                   max_km: float = 200.0) -> bool:
+    """
+    True si el último registro de la trayectoria completa está sobre tierra de
+    México o a <= max_km: el ciclón se disipa ahí (no se aleja).
+    """
+    if track_all.empty or land_lat.size == 0:
+        return False
+    last = track_all.sort_values("time").iloc[-1]
+    return bool(haversine_km(float(last["lat"]), float(last["lon"]), land_lat, land_lon).min() <= max_km)
+
+
+def post_track_extension(ds: xr.Dataset, hours: float = 72.0, footprint_h: float = 24.0,
+                         decay: bool = True) -> np.ndarray:
+    """
+    ITCHI después de la última posición, solo con lluvia: (exp, time_all, lat, lon).
+
+    Para t_last < t <= t_last + hours: w(t) * H_P(t) dentro de la huella (unión
+    de M_direct | M_indirect de las posiciones con t >= t_last - footprint_h);
+    0 fuera de la huella, antes de t_last y después de la ventana. H_W = 0 (el
+    viento terminó), así que ITCHI = H_P. Con decay, w baja linealmente de 1 a
+    0 en la ventana (la atribución al ciclón es cada vez menos segura); sin
+    decay, w = 1.
+    """
+    t_pos = pd.DatetimeIndex(ds["time"].values)
+    t_all = pd.DatetimeIndex(ds["time_all"].values)
+    t_last = t_pos.max()
+    recent = t_pos >= t_last - pd.Timedelta(hours=footprint_h)
+    region = (ds["M_direct"].values[recent].astype(bool) | ds["M_indirect"].values[recent].astype(bool)).any(axis=0)
+    dt_h = (t_all - t_last) / pd.Timedelta(hours=1)
+    inside = (dt_h > 0) & (dt_h <= hours)
+    w = np.where(inside, (1.0 - dt_h / hours) if decay else 1.0, 0.0).astype(np.float32)
+    hp = np.nan_to_num(ds["H_P_cont"].values.astype(np.float32))
+    return hp * w[None, :, None, None] * region[None, None]
+
+
+def add_post_track_extension(ds: xr.Dataset, applies: bool, hours: float = 72.0,
+                             footprint_h: float = 24.0) -> xr.Dataset:
+    """
+    Agrega ITCHI_ext (peso que decae) e ITCHI_ext_flat (sin peso) en
+    (exp, time_all, lat, lon); ceros si el ciclón no se disipa sobre México o
+    cerca (applies = False).
+    """
+    dims = ("exp", "time_all", "lat", "lon")
+    if applies:
+        ext = post_track_extension(ds, hours, footprint_h, decay=True)
+        flat = post_track_extension(ds, hours, footprint_h, decay=False)
+    else:
+        ext = flat = np.zeros(ds["H_P_cont"].shape, np.float32)
+    ds = ds.assign(ITCHI_ext=(dims, ext), ITCHI_ext_flat=(dims, flat))
+    ds.attrs.update(ext_applies=int(applies), ext_hours=float(hours), ext_footprint_h=float(footprint_h))
+    return ds
+
+
+def municipal_series(C: dict, field: str, exp: str, cvegeo: str, stat: str | None = None) -> pd.Series:
+    """Serie municipal de un campo en time_all (H_P_cont, ITCHI_ext, ...)."""
+    ds = C["ds"]
+    stat = stat or ds.attrs.get("municipal_stat", "max")
+    v = municipal_values(ds[field].sel(exp=exp).values, C["pix"], [cvegeo], stat)[0]
+    return pd.Series(v, index=pd.DatetimeIndex(ds["time_all"].values), name=field)
 
 
 def municipal_event(C: dict, field: str = "ITCHI", stat: str | None = None) -> xr.DataArray:

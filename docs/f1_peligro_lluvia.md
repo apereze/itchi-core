@@ -272,6 +272,24 @@ fuerza bruta.
 - Diagnóstico: fracción de municipios con H_P alto (por ejemplo ≥ 0.5, un eje en T 2) por temporada en la
   climatología 2000–2024; un índice que pone a la mitad del país en ese rango cada temporada no discrimina.
 
+## 12. Extensión después de la última posición (1 dic 2026)
+
+Motivación: en Earl (Huauchinango) la serie de ITCHI termina unas 20 h antes del deslizamiento, cuando ya no hay
+posición del ciclón, aunque H_P v1.0 sigue en 0.88; ITCHI caía a 0 en el momento más peligroso.
+
+Regla (`cases.post_track_extension`, `CaseConfig.ext_*`):
+
+- Solo si el último registro de la trayectoria completa está sobre tierra de México o a ≤ 200 km (el ciclón se
+  disipa ahí; si se aleja, como Cristóbal, la lluvia posterior no es suya).
+- Huella: unión de las regiones de atribución (M_direct | M_indirect) de las posiciones de las últimas 24 h.
+- Durante 72 h después de la última posición (la memoria del eje A72): ITCHI_ext = w(t) · H_P(t) dentro de la huella,
+  con H_W = 0. `ITCHI_ext` usa w = 1 − Δt / 72 h (la atribución al ciclón es cada vez menos segura);
+  `ITCHI_ext_flat` usa w = 1. Se reportan aparte, sin mezclarse con ITCHI.
+
+Riesgo: atribuir al ciclón lluvia de otro sistema (p. ej. Ingrid durante Manuel). El peso que decae lo limita; la
+comparación de las dos variantes en `deslizamientos.png` y el conteo `mun_ext_nuevos_ge_0.5` de `casos_v10.py`
+(municipios que solo con la extensión llegan a ≥ 0.5) dicen cuánto cambia.
+
 ## Orden de ejecución
 
 ```bat
@@ -279,7 +297,8 @@ conda activate itchi
 cd scripts
 python periodos_retorno.py                  :: ~30 min + conteo en niveles y picos por temporada
 python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: ξ local (300 km; sensibilidad 500) y nacional, σ, sección 5 y 8
-python casos_v10.py                         :: 7 casos, v1.0 frente a v0.3 (sección 11)
+python casos_v10.py                         :: 7 casos, v1.0 frente a v0.3 (secciones 11 y 12)
+python figuras_casos_v10.py                 :: mapas, mosaicos y series de los deslizamientos
 ```
 
 ## Referencias

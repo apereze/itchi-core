@@ -37,7 +37,12 @@ F1 of ITCHI v1.0: rainfall hazard H_P from local exceedance rates
 - `pipeline.compute_itchi_snapshot(hazard_precip=...)`: precomputed H_P.
 - `itchi.cases`: v1.0 experiments (`experiment_rain`, `read_rain_curves`,
   `rain_hazard_rp`); the case cache is recomputed when its experiments
-  change. `scripts/casos_v10.py`: 7 cases, v1.0 against v0.3.
+  change. `scripts/casos_v10.py`: 7 cases, v1.0 against v0.3;
+  `scripts/figuras_casos_v10.py`: maps, mosaics and landslide series.
+- Post-track extension (`cases.ends_near_land`, `post_track_extension`,
+  `add_post_track_extension`, `municipal_series`): for a cyclone that
+  dissipates over or near Mexico, ITCHI_ext = w * H_P for 72 h inside the
+  footprint of its last 24 h (w linear 1 -> 0; ITCHI_ext_flat with w = 1).
 - `scripts/periodos_retorno.py`: `level_rate` (events per season on fixed
   levels, 1-2000 mm) and `season_peaks` (15 largest peaks per season in the
   Mexico box); options `--sin-niveles`, `--picos-temporada`.

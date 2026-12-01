@@ -85,3 +85,42 @@ def test_read_rain_curves_regrids(tmp_path) -> None:
     assert sub["gpd_u"].shape == (3, 20, 30) and sub["level_rate"].shape[1:] == (56, 20, 30)
     with pytest.raises(FileNotFoundError):
         cv.read_rain_curves(tmp_path / "no.nc", template)
+
+
+def test_post_track_extension(tmp_path) -> None:
+    """72 h after the last position: w * H_P inside the footprint of the last 24 h, 0 elsewhere."""
+    import pandas as pd
+
+    from itchi import municipal as mu
+
+    track, p6, r24, a72, q6, q24, q72, pix = _synthetic_case()
+    ds = cv.compute_case_fields(track, p6, r24, a72, q6, q24, q72, cv.experiment_settings(), verbose=False)
+    t_last = pd.Timestamp(track["time"].max())
+    t_all = pd.DatetimeIndex(ds["time_all"].values)
+    out = cv.add_post_track_extension(ds, True, hours=72.0, footprint_h=24.0)
+    ext, flat = out["ITCHI_ext"].values[0], out["ITCHI_ext_flat"].values[0]
+    hp = np.nan_to_num(ds["H_P_cont"].values[0])
+
+    recent = pd.DatetimeIndex(ds["time"].values) >= t_last - pd.Timedelta(hours=24)
+    region = (ds["M_direct"].values[recent] | ds["M_indirect"].values[recent]).astype(bool).any(axis=0)
+    dt = (t_all - t_last) / pd.Timedelta(hours=1)
+    for k, h in enumerate(dt):
+        if h <= 0:
+            assert not ext[k].any() and not flat[k].any()
+        else:
+            np.testing.assert_allclose(flat[k], hp[k] * region, atol=1e-6)
+            np.testing.assert_allclose(ext[k], hp[k] * region * (1 - h / 72.0), atol=1e-6)
+    assert not ext[:, ~region].any()
+    assert out.attrs["ext_applies"] == 1
+
+    none = cv.add_post_track_extension(ds, False)
+    assert not none["ITCHI_ext"].values.any() and none.attrs["ext_applies"] == 0
+
+    # ends_near_land: last record over the synthetic land vs 2000 km away
+    lat, lon = p6["lat"].values, p6["lon"].values
+    land = mu.land_mask(pix, (lat.size, lon.size))
+    lon2d, lat2d = np.meshgrid(lon, lat)
+    assert cv.ends_near_land(track, lat2d[land], lon2d[land], 200.0)
+    far = track.copy()
+    far.loc[far.index[-1], "lat"] = 40.0
+    assert not cv.ends_near_land(far, lat2d[land], lon2d[land], 200.0)
