@@ -5,7 +5,10 @@ Lee data/processed/mswep_v3_return_periods_may_nov.nc (scripts/periodos_retorno.
 data/processed/mswep_v3_rainfall_curves_may_nov.nc con lo que necesita itchi.rainfall:
 
     gpd_u, gpd_rate        (duration, lat, lon)          umbral y eventos por temporada sobre él
-    gpd_xi                 (duration)                    forma común por duración (México, tierra)
+    gpd_xi                 (duration, lat, lon)          forma por región de influencia (radio 500 km,
+                                                         celdas de México en tierra); fuera de la caja de
+                                                         México, la forma nacional
+    gpd_xi_national        (duration)                    forma común de México (diagnóstico)
     gpd_sigma              (duration, lat, lon)          escala con la forma fija
     level_rate             (duration, level, lat, lon)   lambda empírica en niveles fijos, o bien
     node_level, node_rate  (duration, node, lat, lon)    nodos por píxel (percentiles P75-P99) si el
@@ -20,6 +23,7 @@ season_peaks y shapefile, la prueba de xi de Yucatán frente a Baja California.
 Ejecutar desde scripts/ (Anaconda Prompt, entorno itchi):
     python curvas_lluvia.py
     python curvas_lluvia.py --bootstrap 1000 --prueba-xi
+    python curvas_lluvia.py --radio-xi 0          (forma nacional única, como antes)
 """
 
 from __future__ import annotations
@@ -43,6 +47,7 @@ from itchi.return_periods import (
     bootstrap_common_xi,
     bootstrap_gpd_levels,
     fit_common_xi,
+    fit_local_xi,
     gpd_rate,
     gpd_sigma_fixed_xi,
     threshold_excesses,
@@ -51,6 +56,7 @@ from itchi.return_periods import (
 REPO = Path(__file__).resolve().parents[1]
 GPD_CUTS = (3.0, LAMBDA_T2, LAMBDA_T10, LAMBDA_T25)  # nodos P95, T2, T10, T25 (eventos por temporada)
 REGIONES = {"yucatan": ("04", "23", "31"), "baja_california": ("02", "03")}
+CAJA_MEXICO = {"lat": (13.5, 33.5), "lon": (-119.0, -85.0)}
 
 
 @dataclass
@@ -66,6 +72,9 @@ class ConfigCurvas:
     bootstrap: int = 0
     prueba_xi: bool = False
     seed: int = 20261201
+    radio_xi: float = 500.0              # km; 0 = forma nacional única
+    radio_sensibilidad: float = 300.0    # km; solo diagnóstico (0 = omitir)
+    min_pixeles_xi: int = 100
 
 
 # ============================================================================
@@ -74,20 +83,31 @@ class ConfigCurvas:
 
 
 def curva_duracion(peaks: np.ndarray, gpd_u: np.ndarray, gpd_rate_: np.ndarray, full: np.ndarray,
-                   mask: np.ndarray, xi_method: str = "lmom", min_excesses: int = 20) -> dict:
+                   mask: np.ndarray, xi_method: str = "lmom", min_excesses: int = 20,
+                   lat: np.ndarray | None = None, lon: np.ndarray | None = None, radius_km: float = 0.0,
+                   target_mask: np.ndarray | None = None, min_pixels: int = 100) -> dict:
     """
-    Forma común y escala por píxel para una duración.
+    Forma y escala por píxel para una duración.
 
-    peaks: (K+1, ny, nx) picos mayores; mask: píxeles de México (tierra). La forma se ajusta
-    solo con mask & full (umbral en la cola); la escala se calcula en toda la malla.
+    peaks: (K+1, ny, nx) picos mayores; mask: píxeles de México (tierra). La forma se estima solo con
+    mask & full (umbral en la cola): nacional siempre y, con radius_km > 0, por región de influencia
+    en target_mask (fuera, o con pocas celdas en el radio, la nacional). La escala, con la forma de
+    cada píxel, en toda la malla.
     """
     _, exc, _ = threshold_excesses(peaks)
     sel = mask & (full == 1)
     fit = fit_common_xi(exc[:, sel], method=xi_method, min_excesses=min_excesses)
-    sigma = gpd_sigma_fixed_xi(exc, fit["xi"], method=xi_method, min_excesses=min_excesses)
+    xi = np.full(gpd_u.shape, fit["xi"])
+    n_src = None
+    if radius_km > 0 and lat is not None and lon is not None:
+        loc = fit_local_xi(exc, lat, lon, radius_km, source_mask=sel, target_mask=target_mask,
+                           min_excesses=min_excesses, min_pixels=min_pixels)
+        xi = np.where(np.isfinite(loc["xi"]), loc["xi"], fit["xi"])
+        n_src = loc["n_sources"]
+    sigma = gpd_sigma_fixed_xi(exc, xi, method=xi_method, min_excesses=min_excesses)
     ok = np.isfinite(gpd_u) & np.isfinite(gpd_rate_)
-    return {"xi": fit["xi"], "sigma": np.where(ok, sigma, np.nan), "n_pixels": fit["n_pixels"],
-            "at_bound": fit["at_bound"]}
+    return {"xi": xi, "xi_national": fit["xi"], "sigma": np.where(ok, sigma, np.nan),
+            "n_pixels": fit["n_pixels"], "at_bound": fit["at_bound"], "n_sources": n_src}
 
 
 def ajuste_en_u(levels: np.ndarray, level_rate: np.ndarray, u, sigma, xi, rate) -> np.ndarray:
@@ -173,15 +193,15 @@ def run(cfg: ConfigCurvas | None = None):
     lat, lon = ds["lat"].values, ds["lon"].values
     durs = [int(d) for d in ds["duration"].values]
     mask, ent = mascara_y_estados(lat, lon, cfg.shp)
+    caja = np.zeros((lat.size, lon.size), bool)
+    caja[np.ix_((lat >= CAJA_MEXICO["lat"][0]) & (lat <= CAJA_MEXICO["lat"][1]),
+                (lon >= CAJA_MEXICO["lon"][0]) & (lon <= CAJA_MEXICO["lon"][1]))] = True
     if mask is None:
-        mask = np.zeros((lat.size, lon.size), bool)
-        jj = (lat >= 13.5) & (lat <= 33.5)
-        ii = (lon >= -119.0) & (lon <= -85.0)
-        mask[np.ix_(jj, ii)] = True
+        mask = caja.copy()
     seasons = np.array([int(s) for s in str(ds.attrs.get("seasons_read", "")).split(",") if s])
 
     out = xr.Dataset(coords={"duration": durs, "lat": lat, "lon": lon})
-    sig, xis, diag = [], [], {}
+    sig, xis, xin, diag = [], [], [], {}
     has_levels = "level_rate" in ds
     nodes = {}
     for d in durs:
@@ -189,11 +209,28 @@ def run(cfg: ConfigCurvas | None = None):
         peaks = sd["peaks"].transpose("rank", "lat", "lon").values.astype(float)
         u, rate = sd["gpd_u"].values, sd["gpd_rate"].values
         full = sd["gpd_full_threshold"].values
-        c = curva_duracion(peaks, u, rate, full, mask, cfg.xi_method, cfg.min_excesos)
+        c = curva_duracion(peaks, u, rate, full, mask, cfg.xi_method, cfg.min_excesos,
+                           lat, lon, cfg.radio_xi, caja, cfg.min_pixeles_xi)
         sig.append(c["sigma"])
         xis.append(c["xi"])
-        print(f"\n{d} h: xi común = {c['xi']:.3f} ({cfg.xi_method}, {c['n_pixels']} píxeles"
+        xin.append(c["xi_national"])
+        print(f"\n{d} h: xi nacional = {c['xi_national']:.3f} ({cfg.xi_method}, {c['n_pixels']} píxeles"
               f"{', EN EL LÍMITE' if c['at_bound'] else ''})")
+        if cfg.radio_xi > 0:
+            print("  " + resumen(f"xi local ({cfg.radio_xi:.0f} km)", c["xi"], mask))
+            if ent is not None:
+                for r, claves in REGIONES.items():
+                    print("    " + resumen(r, c["xi"], mask & np.isin(ent, claves)))
+            if cfg.radio_sensibilidad > 0:
+                c2 = curva_duracion(peaks, u, rate, full, mask, cfg.xi_method, cfg.min_excesos,
+                                    lat, lon, cfg.radio_sensibilidad, caja, cfg.min_pixeles_xi)
+                dif = np.abs(c2["xi"] - c["xi"])
+                print("  " + resumen(f"|xi {cfg.radio_sensibilidad:.0f} km - xi {cfg.radio_xi:.0f} km|",
+                                     dif, mask))
+                if ent is not None:
+                    for r, claves in REGIONES.items():
+                        print("    " + resumen(f"{r} ({cfg.radio_sensibilidad:.0f} km)", c2["xi"],
+                                               mask & np.isin(ent, claves)))
         print("  " + resumen("sigma (mm)", c["sigma"], mask))
         print(f"  píxeles de México sin curva GPD: {np.mean(~np.isfinite(c['sigma'][mask])):.1%}; "
               f"umbral en el piso de 1 mm: {np.mean(full[mask] == 0):.1%}")
@@ -215,12 +252,13 @@ def run(cfg: ConfigCurvas | None = None):
             for qq in (0.75, 0.95):
                 e = sd["events_above_pct"].sel(quantile=qq, method="nearest").values
                 print("  " + resumen(f"lambda en P{int(qq * 100)} (eventos por temporada)", e, mask))
-        diag[d] = {"xi": c["xi"], "n_pixels": c["n_pixels"]}
+        diag[d] = {"xi_national": c["xi_national"], "n_pixels": c["n_pixels"]}
 
     out["gpd_u"] = ds["gpd_u"].transpose("duration", "lat", "lon")
     out["gpd_rate"] = ds["gpd_rate"].transpose("duration", "lat", "lon")
     out["gpd_sigma"] = (("duration", "lat", "lon"), np.stack(sig).astype(np.float32))
-    out["gpd_xi"] = (("duration",), np.asarray(xis, np.float64))
+    out["gpd_xi"] = (("duration", "lat", "lon"), np.stack(xis).astype(np.float32))
+    out["gpd_xi_national"] = (("duration",), np.asarray(xin, np.float64))
     if has_levels:
         out = out.assign_coords(level=ds["level"].values)
         out["level_rate"] = ds["level_rate"].transpose("duration", "level", "lat", "lon")
@@ -246,7 +284,9 @@ def run(cfg: ConfigCurvas | None = None):
             for n, (d, xi) in enumerate(zip(durs, xis, strict=True)):
                 sp = sp_all.sel(duration=d).transpose("season", "prank", "lat_box", "lon_box").values
                 cells = np.nonzero(mb)
-                b = bootstrap_gpd_levels(sp[:, :, cells[0], cells[1]], k, GPD_CUTS, xi,
+                xi_b = xr.DataArray(xi, coords={"lat": lat, "lon": lon}, dims=("lat", "lon")).sel(
+                    lat=lat_b, lon=lon_b).values[cells]
+                b = bootstrap_gpd_levels(sp[:, :, cells[0], cells[1]], k, GPD_CUTS, xi_b,
                                          n_boot=cfg.bootstrap, seed=cfg.seed, sigma_method=cfg.xi_method)
                 for name, key in (("cut_level", "central"), ("cut_level_lo", "lo"), ("cut_level_hi", "hi")):
                     out[name].values[n][:, cells[0], cells[1]] = b[key]
@@ -275,7 +315,7 @@ def run(cfg: ConfigCurvas | None = None):
 
     out.attrs.update(
         framework="ITCHI-CORE", title="Rainfall rarity curves for ITCHI v1.0 (H_P)",
-        source=cfg.rp_file, xi_method=cfg.xi_method,
+        source=cfg.rp_file, xi_method=cfg.xi_method, xi_radius_km=cfg.radio_xi,
         lambda_estimator="empirical (log-linear between nodes) below gpd_u; GPD with common xi above",
         code="scripts/curvas_lluvia.py, itchi.rainfall, itchi.return_periods",
     )
@@ -293,6 +333,10 @@ if __name__ == "__main__":
     ap.add_argument("--xi", choices=("lmom", "ml"), default=ConfigCurvas.xi_method)
     ap.add_argument("--bootstrap", type=int, default=0, help="réplicas del bootstrap de cortes (0 = no)")
     ap.add_argument("--prueba-xi", action="store_true", help="xi de Yucatán frente a Baja California")
+    ap.add_argument("--radio-xi", type=float, default=ConfigCurvas.radio_xi,
+                    help="radio de la región de influencia de xi, km (0 = xi nacional único)")
+    ap.add_argument("--radio-sensibilidad", type=float, default=ConfigCurvas.radio_sensibilidad,
+                    help="segundo radio, solo diagnóstico (0 = omitir)")
     a = ap.parse_args()
     run(ConfigCurvas(rp_file=a.rp, out_file=a.out, xi_method=a.xi, bootstrap=a.bootstrap,
-                     prueba_xi=a.prueba_xi))
+                     prueba_xi=a.prueba_xi, radio_xi=a.radio_xi, radio_sensibilidad=a.radio_sensibilidad))

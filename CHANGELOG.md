@@ -27,7 +27,8 @@ F1 of ITCHI v1.0: rainfall hazard H_P from local exceedance rates
   `gpd_sigma_fixed_xi` (ML or L-moments), `gpd_loglik`, `fit_common_xi`
   (regional L-moments by default; joint ML is biased by ~-0.015),
   season bootstrap (`pooled_top`, `bootstrap_gpd_levels`,
-  `bootstrap_common_xi`).
+  `bootstrap_common_xi`), and `fit_local_xi` (shape by region of
+  influence, Burn 1990; 500 km in curvas_lluvia.py) with `haversine_km`.
 - `scripts/periodos_retorno.py`: `level_rate` (events per season on fixed
   levels, 1-2000 mm) and `season_peaks` (15 largest peaks per season in the
   Mexico box); options `--sin-niveles`, `--picos-temporada`.

@@ -35,6 +35,9 @@ Coles, S. (2001). An Introduction to Statistical Modeling of Extreme Values.
 Hosking, J. R. M. (1990). L-moments: analysis and estimation of distributions
     using linear combinations of order statistics. J. R. Stat. Soc. B, 52(1),
     105-124. https://doi.org/10.1111/j.2517-6161.1990.tb01775.x
+Burn, D. H. (1990). Evaluation of regional flood frequency analysis with a
+    region of influence approach. Water Resources Research, 26(10), 2257-2265.
+    https://doi.org/10.1029/WR026i010p02257
 Hosking, J. R. M. and Wallis, J. R. (1997). Regional Frequency Analysis: An
     Approach Based on L-Moments. Cambridge University Press.
     https://doi.org/10.1017/CBO9780511529443
@@ -695,6 +698,93 @@ def fit_common_xi(
         "n_pixels": int(use.sum()),
         "at_bound": bool(min(xi_hat - xi_bounds[0], xi_bounds[1] - xi_hat) < 10 * tol),
     }
+
+
+def haversine_km(lat1, lon1, lat2, lon2) -> np.ndarray:
+    """Great-circle distance (km) on a sphere of radius 6371 km; inputs in degrees, broadcast."""
+    p1, p2 = np.radians(lat1), np.radians(lat2)
+    dp = p2 - p1
+    dl = np.radians(np.asarray(lon2) - np.asarray(lon1))
+    a = np.sin(dp / 2) ** 2 + np.cos(p1) * np.cos(p2) * np.sin(dl / 2) ** 2
+    return 2.0 * 6371.0 * np.arcsin(np.sqrt(np.clip(a, 0.0, 1.0)))
+
+
+def fit_local_xi(
+    excess: np.ndarray,
+    lat: np.ndarray,
+    lon: np.ndarray,
+    radius_km: float = 500.0,
+    source_mask: np.ndarray | None = None,
+    target_mask: np.ndarray | None = None,
+    xi_bounds: tuple[float, float] = (-0.5, 0.5),
+    min_excesses: int = 20,
+    min_pixels: int = 100,
+    chunk: int = 512,
+) -> dict[str, np.ndarray]:
+    """
+    Spatially smooth GPD shape by region of influence (Burn, 1990): at each
+    target pixel, the regional L-moment shape of fit_common_xi using the
+    source pixels within radius_km (L-CV t = l2 / l1 averaged with weights
+    n, xi = 2 - 1 / t).
+
+    Parameters
+    ----------
+    excess : numpy.ndarray
+        Excesses (n, ny, nx) over each pixel's threshold, NaN-padded.
+    lat, lon : numpy.ndarray
+        1-D coordinates (degrees) of the grid (ny,), (nx,).
+    radius_km : float, default=500
+        Radius of the region of influence.
+    source_mask : numpy.ndarray of bool, optional
+        (ny, nx) pixels that contribute (e.g. land with the threshold in the
+        tail). Default: all pixels with >= min_excesses excesses.
+    target_mask : numpy.ndarray of bool, optional
+        (ny, nx) pixels where xi is computed. Default: the sources' bounding
+        box widened by radius_km.
+    min_pixels : int, default=100
+        Fewer source pixels in the radius -> NaN.
+
+    Returns
+    -------
+    dict
+        "xi" (ny, nx; NaN outside the targets or with too few sources),
+        "n_sources" (ny, nx), "l1" (ny, nx, mean excess per pixel).
+    """
+    lat = np.asarray(lat, dtype=float)
+    lon = np.asarray(lon, dtype=float)
+    l1, l2, _, n = sample_lmoments(np.asarray(excess, dtype=float))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        t = l2 / l1
+    src = np.isfinite(t) & (n >= min_excesses)
+    if source_mask is not None:
+        src &= np.asarray(source_mask, bool)
+    if not src.any():
+        raise ValueError("no source pixel.")
+    lat2, lon2 = np.meshgrid(lat, lon, indexing="ij")
+    s_lat, s_lon, s_w, s_t = lat2[src], lon2[src], n[src], t[src]
+
+    if target_mask is None:
+        dlat = radius_km / 111.2
+        dlon = radius_km / (111.2 * max(np.cos(np.radians(np.abs(s_lat).max())), 0.1))
+        target_mask = ((lat2 >= s_lat.min() - dlat) & (lat2 <= s_lat.max() + dlat)
+                       & (lon2 >= s_lon.min() - dlon) & (lon2 <= s_lon.max() + dlon))
+    tj, ti = np.nonzero(np.asarray(target_mask, bool))
+    tbar = np.full(tj.size, np.nan)
+    count = np.zeros(tj.size, np.int64)
+    wt = s_w * s_t
+    for a in range(0, tj.size, chunk):
+        b = slice(a, a + chunk)
+        near = haversine_km(lat[tj[b], None], lon[ti[b], None], s_lat[None], s_lon[None]) <= radius_km
+        nf = near.astype(float)
+        count[b] = near.sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            tbar[b] = (nf @ wt) / (nf @ s_w)
+    xi_t = np.where(count >= min_pixels, np.clip(2.0 - 1.0 / tbar, *xi_bounds), np.nan)
+    xi = np.full(lat2.shape, np.nan)
+    nsrc = np.zeros(lat2.shape, np.int64)
+    xi[tj, ti] = xi_t
+    nsrc[tj, ti] = count
+    return {"xi": xi, "n_sources": nsrc, "l1": l1}
 
 
 def season_bootstrap_indices(n_seasons: int, n_boot: int, seed: int = 0) -> np.ndarray:

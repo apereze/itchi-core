@@ -5,7 +5,7 @@ Estado: borrador para la rama `dev/v1.0`. Base: `decisiones_F1_periodos_retorno_
 se deciden con datos (prueba ordinal, prueba de ξ) antes de etiquetar `1.0.0rc1`.
 
 Revisión del 1 dic 2026 contra el código (marcada con **[rev. 1 dic]**): H_P continua (rampa en dos dimensiones,
-saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, ξ común por L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
+saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, ξ por región de influencia (500 km) con L-momentos regionales, nuevo criterio de ajuste en u, picos por temporada
 para el bootstrap. Implementación: `itchi.rainfall`, `itchi.return_periods` (sección v1.0),
 `scripts/periodos_retorno.py` (variables nuevas) y `scripts/curvas_lluvia.py`.
 
@@ -55,7 +55,7 @@ Todo el código trabaja en λ.
 |---|---|
 | x < 1 mm (umbral húmedo) | λ = ∞, clase 0 sin evaluar |
 | 1 mm ≤ x < u | empírico: log λ lineal en x entre los niveles fijos `level_rate`; el último nodo es (u, λ_u) |
-| x ≥ u | λ(x) = λ_u · [1 + ξ (x − u) / σ]^(−1/ξ), con ξ común por duración (sección 5) |
+| x ≥ u | λ(x) = λ_u · [1 + ξ (x − u) / σ]^(−1/ξ), con ξ por región de influencia (sección 5) |
 
 λ_u = K / n_temporadas = 3 eventos por temporada (u es el pico K + 1 con K = 3 × 26). La GEV se calcula solo como
 diagnóstico. El conteo empírico usa los mismos picos independientes que la GPD (48 h para 6 y 24 h; 96 h para 72 h).
@@ -83,7 +83,8 @@ y 0.2 y 6 eventos por temporada antes de fijarlo).
   de México (13.5–33.5° N, 119–85° W), para el bootstrap. ~100 MB por duración en memoria; `--picos-temporada 0`
   lo omite.
 
-`mswep_v3_rainfall_curves_may_nov.nc` (`curvas_lluvia.py`): u, λ_u, σ con ξ fijo, ξ por duración, `level_rate` (o
+`mswep_v3_rainfall_curves_may_nov.nc` (`curvas_lluvia.py`): u, λ_u, σ con ξ fijo, ξ local por celda y duración
+(`gpd_xi`) y nacional (`gpd_xi_national`), `level_rate` (o
 nodos de percentil), y con `--bootstrap N` los cortes con su intervalo.
 
 **Por verificar:** `ncdump -h data/processed/mswep_v3_return_periods_may_nov.nc`. Si no tiene `peaks`, hay que
@@ -112,23 +113,40 @@ Comprobación cruzada con los percentiles de v0.3 (medianas en México, 6 h): λ
 
 ## 5. Forma de la cola ξ **[rev. 1 dic]**
 
-- Un ξ por duración para todo México (ξ por celda sin señal: GEV 1.1 y GPD 1.4 veces la desviación de muestreo).
 - Estimador: L-momentos regionales (Hosking y Wallis, 1997): promedio del L-CV t = l2/l1 de los excesos, ponderado
   por el número de excesos; ξ = 2 − 1/t. σ por celda con ξ fijo: σ = (1 − ξ) · media de los excesos.
 - Se descarta la máxima verosimilitud conjunta (u y σ por celda, ξ compartido): con un σ libre por celda y 78
   excesos por celda es el problema de parámetros incidentales y ξ sale sesgado hacia abajo en ≈ 0.015 (Monte Carlo
   con 400–500 celdas: −0.013 a −0.015, unas 3 desviaciones de muestreo), sesgo que no baja con más celdas. Los
   L-momentos regionales dan −0.006 a 0.000 en el mismo Monte Carlo. Queda como opción (`--xi ml`).
+- ξ por celda sin agrupar no tiene señal (GEV 1.1 y GPD 1.4 veces la desviación de muestreo).
 
-**Prueba de respaldo [abierto]** (antes de fijar el ξ común; `curvas_lluvia.py --prueba-xi`):
-1. Regiones: península de Yucatán (Campeche, Yucatán, Quintana Roo; claves 04, 31, 23) y península de Baja
-   California (02, 03), por máscara de estados (`mun23gw`), solo tierra.
-2. Excluir celdas con `gpd_full_threshold = 0`.
-3. ξ regional por L-momentos regionales, por duración.
-4. Intervalo 5–95 % por bootstrap de temporadas completas (1000 réplicas, mismas temporadas en las dos regiones;
-   requiere `season_peaks`). En cada réplica se recalculan u, los excesos y ξ.
-5. Criterio fijado: si los intervalos no se traslapan en alguna duración, ξ regional y hay que regionalizar todo
-   México (fuera del alcance de v1.0; se documenta y v1.0 sale con ξ común y la advertencia); si se traslapan, ξ común.
+**Prueba de respaldo (corrida el 1 dic 2026, `curvas_lluvia.py --bootstrap 1000 --prueba-xi`):** ξ regional de la
+península de Yucatán (04, 23, 31) frente a la de Baja California (02, 03), solo tierra, sin celdas con
+`gpd_full_threshold = 0`, intervalo 5–95 % por bootstrap de 1000 réplicas de temporadas (las mismas en las dos
+regiones).
+
+| Duración | ξ nacional | Yucatán | Baja California | ¿Se traslapan? |
+|---|---|---|---|---|
+| 6 h | 0.071 | 0.089 [0.030, 0.109] | 0.325 [0.246, 0.371] | no |
+| 24 h | 0.162 | 0.232 [0.087, 0.295] | 0.432 [0.350, 0.479] | no |
+| 72 h | 0.117 | 0.265 [0.067, 0.363] | 0.401 [0.313, 0.457] | sí |
+
+Por el criterio fijado (no se traslapan en alguna duración), **ξ regional**. Además, el ξ nacional queda por debajo
+de las dos penínsulas: no representa las costas expuestas a ciclones. Con ξ común, en Baja California (6 h) una
+lluvia de T 13 años parecería de T 25 y saturaría H_P; una de T 25 parecería de T 86. En las dos regiones el valor
+central queda cerca del límite superior del intervalo (bootstrap de ξ sesgado hacia abajo); no cambia la conclusión.
+
+**Decisión (1 dic 2026): ξ por región de influencia dentro de v1.0** (Burn, 1990), en lugar de dejarlo fuera del
+alcance. En cada celda, el estimador regional anterior con las celdas fuente a ≤ 500 km (tierra de México con
+`gpd_full_threshold = 1`; mínimo 100 celdas). Con radio infinito se recupera el ξ nacional (prueba unitaria).
+Fuera de la caja de México (13.5–33.5° N, 119–85° W) se usa el ξ nacional. El radio de 500 km se eligió antes de
+ver resultados de ITCHI; `curvas_lluvia.py` imprime la sensibilidad a 300 km y el ξ local de las dos penínsulas.
+Nota: 500 km es la escala usual de atribución de lluvia a ciclones; aquí funciona como escala de agrupamiento.
+Con ese radio la península de Baja California se mezcla con Sonora y Sinaloa, así que su ξ local queda por debajo
+del 0.33 de la prueba.
+
+Incertidumbre: el bootstrap de los nodos (sección 8) usa el ξ local fijo; la incertidumbre de ξ no se propaga.
 
 ## 6. Combinación de los ejes: rampa continua **[rev. 1 dic]**
 
@@ -143,7 +161,7 @@ de rareza son nodos, no clases.
 | z | 0 | 1 | 2 | 3 | 4 |
 
 Lluvia más común que P75, faltante o < 1 mm: z = 0. Más rara que T 25: z = 4 (saturación, coherente con lo visto en
-R2–R4; T 25 ya es extrapolación con el ξ común, sección 5).
+R2–R4; T 25 ya es extrapolación con la GPD, sección 5).
 
 - Eje 1 (lluvia reciente): z1 = máx(z(λ_6(P6)), z(λ_24(R24))).
 - Eje 2 (lluvia antecedente): z2 = z(λ_72(A72)).
@@ -242,8 +260,7 @@ fuerza bruta.
 conda activate itchi
 cd scripts
 python periodos_retorno.py                  :: ~30 min + conteo en niveles y picos por temporada
-python curvas_lluvia.py                     :: ξ común, σ, diagnósticos de 3.1 y 4
-python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: sección 5 y 8 (minutos por duración)
+python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: ξ local (500 km) y nacional, σ, diagnósticos, sección 5 y 8
 ```
 
 ## Referencias
@@ -251,6 +268,10 @@ python curvas_lluvia.py --bootstrap 1000 --prueba-xi   :: sección 5 y 8 (minuto
 - Langbein, W. B. (1949). Annual floods and the partial-duration flood series. Transactions, American Geophysical
   Union, 30(6), 879–881. https://doi.org/10.1029/TR030i006p00879 — relación entre intervalos de recurrencia de la serie
   de picos y periodos de retorno de máximos anuales, usada en la sección 3.
+- Burn, D. H. (1990). Evaluation of regional flood frequency analysis with a region of influence approach. Water
+  Resources Research, 26(10), 2257–2265. https://doi.org/10.1029/WR026i010p02257 — región de influencia: cada sitio
+  agrupa su propio conjunto de sitios cercanos; base del ξ local de la sección 5. (Un índice lista también el DOI
+  10.1029/90WR01192; verificar cuál resuelve.)
 - Hosking, J. R. M. y Wallis, J. R. (1997). Regional Frequency Analysis: An Approach Based on L-Moments. Cambridge
   University Press. https://doi.org/10.1017/CBO9780511529443 — L-momentos regionales (promedio ponderado del L-CV),
-  usados para el ξ común de la sección 5.
+  usados para el ξ regional y local de la sección 5.

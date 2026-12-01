@@ -360,3 +360,18 @@ def test_pooled_top_repeats_seasons() -> None:
     sp[:, 1, 0] = [1, 2, 3]
     top = pooled_top(sp, np.array([2, 2, 0]), k=3)
     np.testing.assert_array_equal(top[:, 0], [30, 30, 10, 3])
+
+
+def test_fit_local_xi_limits() -> None:
+    """Infinite radius gives the national (regional L-moment) shape; distances are great-circle."""
+    from itchi.return_periods import fit_local_xi, haversine_km
+
+    assert haversine_km(0.0, 0.0, 0.0, 1.0) == pytest.approx(111.19, abs=0.01)
+    assert haversine_km(20.0, -100.0, 20.0, -100.0) == 0.0
+    rng = np.random.default_rng(8)
+    lat, lon = np.arange(14.0, 18.0, 0.5), np.arange(-100.0, -95.0, 0.5)
+    exc = _gpd(rng, 0.15, rng.uniform(5, 20, (lat.size, lon.size)), (78, lat.size, lon.size))
+    big = fit_local_xi(exc, lat, lon, radius_km=1e5, min_pixels=1)
+    np.testing.assert_allclose(big["xi"], fit_common_xi(exc)["xi"], atol=1e-12)
+    small = fit_local_xi(exc, lat, lon, radius_km=10.0, min_pixels=2)
+    assert np.isnan(small["xi"]).all()                      # only itself in 10 km
