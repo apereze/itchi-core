@@ -65,10 +65,17 @@ def titulo(case: str) -> str:
 
 
 def guardar(fig, out_dir: Path, nombre: str) -> None:
+    ok = True
     for ext in FORMATOS:
-        fig.savefig(out_dir / f"{nombre}.{ext}", bbox_inches="tight", dpi=200)
+        f = out_dir / f"{nombre}.{ext}"
+        try:
+            fig.savefig(f, bbox_inches="tight", dpi=200)
+        except OSError as exc:            # p. ej. el archivo está abierto en otro programa (Windows)
+            ok = False
+            print(f"NO se pudo guardar {f}: {exc}. ¿Está abierto en otro programa? Ciérralo y vuelve a correr.")
     plt.close(fig)
-    print("guardada", out_dir / nombre)
+    if ok:
+        print("guardada", out_dir / nombre)
 
 
 def recuadro(lon, lat, mask, margen: float = 1.0):
@@ -224,8 +231,11 @@ def run(casos) -> None:
     Cs = {case: cv.load_or_compute(case, cfg) for case in casos}
     for C in Cs.values():
         mapa_caso(C, decl, out_dir)
-    mosaico(Cs, decl, out_dir, "dif")
-    mosaico(Cs, decl, out_dir, "v10")
+    if set(casos) == set(cv.CASES):       # los mosaicos solo con todos los casos (no se sobrescriben con menos)
+        mosaico(Cs, decl, out_dir, "dif")
+        mosaico(Cs, decl, out_dir, "v10")
+    else:
+        print("mosaicos omitidos: se hacen solo con todos los casos")
     deslizamientos(Cs, out_dir)
 
 
