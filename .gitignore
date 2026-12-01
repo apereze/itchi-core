@@ -171,3 +171,7 @@ temp/
 
 # parches de trabajo (se aplican con git apply, no se versionan)
 *.patch
+
+# Resultados y presentaciones locales
+notebooks/v03/results.csv
+outputs/presentaciones/
