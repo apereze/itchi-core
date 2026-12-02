@@ -9,6 +9,10 @@ saturación en T 25), nodo P95 en λ = 3, estimador empírico en niveles fijos, 
 para el bootstrap. Implementación: `itchi.rainfall`, `itchi.return_periods` (sección v1.0),
 `scripts/periodos_retorno.py` (variables nuevas) y `scripts/curvas_lluvia.py`.
 
+Revisión del 2 dic 2026 (marcada con **[2 dic]**): regla a provisional (sección 6), validación con el catálogo
+(sección 11), extensión con peso que decae (sección 12), región de atribución y norte árido sin cambios (sección 13)
+y memoria de atribución de 24 h (sección 14).
+
 ## 1. Alcance
 
 F1 sustituye la rampa de percentiles de v0.3 (P75/P90/P95 de P6, P95 de R24, P75 de A72) por una medida de rareza
@@ -189,8 +193,8 @@ R2–R4; T 25 ya es extrapolación con la GPD, sección 5).
 
 En los nodos, S = nivel − 1 de la matriz de la decisión (el nivel 1, P75–P95, es ahora la subida 0 → 1); donde la
 matriz se saturaba en el nivel 4 (T 10), S ≥ 3 y sigue hasta T 25. Entre nodos, S es continua y no decreciente en las
-dos lluvias (pruebas 6 y 7). Parámetro `rule="a" | "b"`; la prueba ordinal con declaratorias decide
-**[abierto, pendiente 2]**.
+dos lluvias (pruebas 6 y 7). Parámetro `rule="a" | "b"`. **[2 dic]** v1.0 usa la opción a de forma provisional; a
+frente a b se decide en la validación con el catálogo de F2 (sección 11).
 
 ## 7. De la puntuación a H_P **[rev. 1 dic]**
 
@@ -266,11 +270,20 @@ fuerza bruta.
 - 7 casos recalculados con v1.0 contra v0.3.0 (`scripts/casos_v10.py`; experimento `configs/experiments/v10_rp.yaml`,
   `precipitation.method: return_period`): distribución de ITCHI municipal y mapas de diferencia. Solo cambia H_P;
   viento, radios y pesos son los de `configs/default.yaml`.
-- Prueba ordinal con declaratorias (opciones a/b): asociación ordinal entre ITCHI (o H_P) municipal máximo
-  y declaratoria (ninguna / emergencia / desastre). La métrica concreta se fija en el plan del viernes 4, antes de
-  ver resultados.
+- Prueba ordinal con declaratorias (opciones a/b) **[2 dic]**: la prueba con solo los 7 casos se descartó (poca
+  potencia); se aplica al catálogo de F2 con el protocolo de `docs/protocolo_prueba_ordinal.md`:
+  - Declaratoria: archivo crudo del CENAPRED, tipos Lluvias, Inundación, Ciclón Tropical (con sus combinaciones) y
+    Deslave/Deslizamiento; sin Contingencia Climatológica. Categorías 0 ninguna, 1 emergencia, 2 desastre.
+  - Fechas: `Fecha Inicio` entre la primera posición − 1 día y la última + 1 día (fecha local).
+  - Universo: municipios en la región de atribución en alguna posición; sensibilidades W06 y sin Manuel.
+  - Pares dentro de caso × estado; valor municipal = máximo en el tiempo del máximo de las celdas.
+  - Estadístico C = (concordantes + ½ empates) / pares; bootstrap pareado de estados, 2000 réplicas, 5–95 %.
+  - Pendiente: las reglas de decisión (se fijan antes de correr).
+  - No se usa `declaratorias_ct_eventos.csv` (filtrado por mención del ciclón): no tiene las declaratorias de Earl
+    en Puebla (29 desastres, 3 emergencias) ni en Veracruz (86, 87), que dicen «Lluvias».
 - Diagnóstico: fracción de municipios con H_P alto (por ejemplo ≥ 0.5, un eje en T 2) por temporada en la
-  climatología 2000–2024; un índice que pone a la mitad del país en ese rango cada temporada no discrimina.
+  climatología 2000–2024, también por región (norte árido, sección 13); un índice que pone a la mitad del país en
+  ese rango cada temporada no discrimina.
 
 ## 12. Extensión después de la última posición (1 dic 2026)
 
@@ -289,6 +302,59 @@ Regla (`cases.post_track_extension`, `CaseConfig.ext_*`):
 Riesgo: atribuir al ciclón lluvia de otro sistema (p. ej. Ingrid durante Manuel). El peso que decae lo limita; la
 comparación de las dos variantes en `deslizamientos.png` y el conteo `mun_ext_nuevos_ge_0.5` de `casos_v10.py`
 (municipios que solo con la extensión llegan a ≥ 0.5) dicen cuánto cambia.
+
+**Decisión [2 dic]:** v1.0 usa `ITCHI_ext` (peso que decae); `ITCHI_ext_flat` queda como sensibilidad. A diferencia
+de la región indirecta (sección 13), aquí el peso se justifica: después de la última posición no hay ROCLOUD que
+respalde la atribución. En el catálogo se guarda aparte de ITCHI.
+
+## 13. Región de atribución y norte árido (2 dic 2026)
+
+**Región de atribución: sin cambios.** ROCLOUD con piso R_W06, sin peso en la región indirecta. ROCLOUD se midió
+como el área de nubosidad y lluvia asociada al ciclón; un radio fijo corta daño real lejano (con 300 km, Manuel deja
+fuera 333 municipios con declaratoria, 112 de Oaxaca y 44 de Guerrero; Alex, 27 de Coahuila). La región abarca casi
+todo el país en cada caso (1729–2465 municipios).
+
+Caso revisado: Alex 2010 en Atoyac de Álvarez (12011). ITCHI 0.34–0.60 desde el 29 jun 12 UTC, solo por lluvia
+(R24 37–95 mm, A72 63–145 mm), en el borde de la región (distancia al centro 860–1000 km, radio 930–1200 km).
+Interpretación: nubosidad de Alex dispersa por la orografía (efecto indirecto). Pendiente: viento a 850 hPa (ERA5)
+para confirmar el flujo hacia Guerrero, y revisar las franjas de MSWEP en la costa (~101° O). Un peso para la región
+indirecta se considera solo al acoplar ITCHI a un SIAT.
+
+Ciclones simultáneos (Manuel–Ingrid): se dejan para después.
+
+**Norte árido: sin piso absoluto para A72.** En Coahuila, Chihuahua y Durango, celdas-paso con ITCHI ≥ 0.5 dentro
+de la región:
+
+| Caso | Eje dominante | Celdas-paso | Lluvia típica | A72 < 20 mm |
+|---|---|---|---|---|
+| Emily | A72 | 170 | A72 mediana 96 mm | 0 % |
+| Emily | reciente | 319 | R24 mediana 46 mm | — |
+| Odile | A72 | 260 | A72 mediana 27 mm | 26 % |
+| Odile | reciente | 349 | R24 mediana 23 mm | — |
+
+Con ITCHI ≥ 0.25, solo el 1 % (Odile) y el 0 % (Emily) del grupo A72 tiene A72 < 10 mm: un piso de 10 mm no cambia
+nada, y un umbral absoluto iría contra la escala climatológica del índice. En el norte árido ITCHI 0.5 corresponde a
+~25 mm. Revisar con el diagnóstico por región de la sección 11; si el norte sale con 0.5 cada temporada, probar la
+regla b antes que un piso.
+
+## 14. Memoria de atribución de 24 h (2 dic 2026)
+
+Motivación: en Manuel, Atoyac pasa de ITCHI 1.0 a 0 y regresa, aunque sigue lloviendo. ROCLOUD oscila (17 sep: el
+radio máximo pasa de 827 a 637 y a 1168 km en 12 h; a las 00 UTC Atoyac, a 754 km, queda fuera con R24 = 353 mm) y
+desde el 17 sep 12 UTC falta (se usa el piso R_W06, que no alcanza Atoyac).
+
+Regla (`cases.attribution_memory`, `CaseConfig.mem_hours = 24`): en cada posición t_i, las celdas que no están en la
+región actual pero estuvieron en la región de alguna posición con t_i − 24 h ≤ t < t_i reciben
+ITCHI_mem = H_P(t_i), sin viento ni peso. Se congela la atribución, no el peligro: si deja de llover, ITCHI_mem baja.
+`mem_hours = 0` la apaga. Se calcula al cargar el caché (no hace falta recalcular los casos).
+
+Efecto en los 7 casos: el parpadeo (dentro → fuera → dentro) es 0.6–3.5 % de las celdas-paso de tierra dentro de la
+región; la memoria agrega 4–35 % de área, casi toda con lluvia común (H_P ≥ 0.5 en 1–9 % de lo agregado), salvo
+Manuel (28 %). Atoyac con Manuel queda en 1.0 del 16 sep 00 UTC al 18 sep 06 UTC y baja a 0 a las 12 UTC del 18.
+
+Valor del evento por municipio: máx(ITCHI, ITCHI_mem, ITCHI_ext), cada uno guardado aparte.
+
+Prueba: `tests/test_cases_v10.py::test_attribution_memory`.
 
 ## Orden de ejecución
 
