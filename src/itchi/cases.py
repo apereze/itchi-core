@@ -151,7 +151,7 @@ class CaseConfig:
     ext_hours: float = 72.0                # duración (h): la memoria del eje A72
     ext_footprint_h: float = 24.0          # huella: regiones de las posiciones de las últimas 24 h
     ext_max_dist_km: float = 200.0         # último registro de la trayectoria a <= 200 km de tierra
-
+    mem_hours: float = 24.0                # memoria de atribución durante la vida del ciclón (0 = sin memoria)
 
 def experiment_settings(cfg: CaseConfig | None = None) -> dict[str, dict]:
     """Argumentos de compute_itchi_snapshot de cada experimento."""
@@ -492,7 +492,8 @@ def load_or_compute(case: str, cfg: CaseConfig | None = None, force: bool = Fals
     land = land_mask(pix, (lat.size, lon.size))
     lon2d, lat2d = np.meshgrid(lon, lat)
     ends = ends_near_land(track_all, lat2d[land], lon2d[land], cfg.ext_max_dist_km)
-    ds = add_post_track_extension(ds, ends, cfg.ext_hours, cfg.ext_footprint_h)
+    ds = ds.assign(ITCHI_mem=(("exp", "time", "lat", "lon"), attribution_memory(ds, cfg.mem_hours)))
+    ds.attrs["mem_hours"] = float(cfg.mem_hours)    
     if verbose and ends:
         print(f"  {case}: se disipa sobre México o cerca; ITCHI_ext {cfg.ext_hours:.0f} h después de la última posición")
     return dict(case=case, ds=ds, track=track_all, gdf=gdf, pix=pix, codes=codes,
@@ -534,6 +535,25 @@ def post_track_extension(ds: xr.Dataset, hours: float = 72.0, footprint_h: float
     hp = np.nan_to_num(ds["H_P_cont"].values.astype(np.float32))
     return hp * w[None, :, None, None] * region[None, None]
 
+def attribution_memory(ds: xr.Dataset, hours: float = 24.0) -> np.ndarray:
+    """
+    ITCHI de la memoria de atribución, solo con lluvia: (exp, time, lat, lon).
+
+    En cada posición i, las celdas que no están en la región actual
+    (M_direct | M_indirect en i) pero sí estuvieron en la región de alguna
+    posición con t_i - hours <= t < t_i. Ahí ITCHI = H_P(t_i) (la lluvia de
+    ese momento, sin viento); 0 en el resto. Evita que una celda con lluvia
+    salga de la región por oscilaciones o faltantes de ROCLOUD.
+    """
+    t_pos = pd.DatetimeIndex(ds["time"].values)
+    j = pd.DatetimeIndex(ds["time_all"].values).get_indexer(t_pos)
+    region = ds["M_direct"].values.astype(bool) | ds["M_indirect"].values.astype(bool)
+    memory = np.zeros_like(region)
+    for i, t in enumerate(t_pos):
+        prev = (t_pos >= t - pd.Timedelta(hours=hours)) & (t_pos < t)
+        memory[i] = region[prev].any(axis=0) & ~region[i]
+    hp = np.nan_to_num(ds["H_P_cont"].values[:, j].astype(np.float32))
+    return hp * memory[None]
 
 def add_post_track_extension(ds: xr.Dataset, applies: bool, hours: float = 72.0,
                              footprint_h: float = 24.0) -> xr.Dataset:

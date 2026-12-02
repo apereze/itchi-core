@@ -124,3 +124,23 @@ def test_post_track_extension(tmp_path) -> None:
     far = track.copy()
     far.loc[far.index[-1], "lat"] = 40.0
     assert not cv.ends_near_land(far, lat2d[land], lon2d[land], 200.0)
+
+def test_attribution_memory() -> None:
+    """Cells that left the region less than 24 h ago get H_P (rain only); the current region and older cells get 0."""
+    import pandas as pd
+
+    t = pd.date_range("2013-09-16", periods=6, freq="6h")
+    lat, lon = np.array([17.0]), np.array([-101.0, -100.0, -99.0])
+    m_dir = np.zeros((6, 1, 3), np.int8)
+    m_dir[0, 0, 0] = 1        # cell 0: inside only at t0
+    m_dir[:, 0, 1] = 1        # cell 1: always inside
+    ds = xr.Dataset(
+        {"M_direct": (("time", "lat", "lon"), m_dir), "M_indirect": (("time", "lat", "lon"), np.zeros_like(m_dir)),
+         "H_P_cont": (("exp", "time_all", "lat", "lon"), np.full((1, 6, 1, 3), 0.8, np.float32))},
+        coords={"exp": ["v10"], "time": t, "time_all": t, "lat": lat, "lon": lon},
+    )
+    mem = cv.attribution_memory(ds, hours=24.0)[0, :, 0]
+    np.testing.assert_allclose(mem[:, 0], [0, 0.8, 0.8, 0.8, 0.8, 0])   # 6 to 24 h after leaving; 30 h -> 0
+    assert not mem[:, 1].any()      # always in the current region: ITCHI already counts it
+    assert not mem[:, 2].any()      # never inside
+    assert not cv.attribution_memory(ds, hours=0.0).any()
